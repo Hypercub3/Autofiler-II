@@ -1,0 +1,97 @@
+# Autofiler II
+
+A Windows desktop application (WPF, .NET 8) that helps you decide where files belong. Autofiler II analyzes incoming or existing files, ranks plausible destination folders with evidence-backed explanations, suggests clean filenames, and only moves or renames files when you explicitly approve the plan.
+
+## Key Features
+
+- **Filing Queue & Explicit Approval**
+  - Displays each queued file's current folder, original filename, planned filename, planned destination, and status (`Ready`, `Needs Decision`, `Deferred`, `Error`), with live search and status filtering.
+  - Supports drag-and-drop of files or folders onto the window, bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
+  - Preselects clear existing matches, leaves uncertain matches and proposed new folders pending until approved, and shows exact batch counts (e.g., `File 8 files`) before applying.
+  - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
+- **One-Time Cleanup & Continuous Folder Monitoring**
+  - **Open Folder** starts a one-time session with selectable scan depth without adding the folder to the monitored list.
+  - **Monitor Folder** persists monitored roots, assigned profiles, monitoring depth, and paused/running state across launches, with **Pause All / Resume All** controls and an optional **Review existing files** toggle.
+  - Independent **Scan depth** and **Monitoring depth** controls (`Root only`, `Up to X levels deep`, `Entire folder tree`) separate from destination folder discovery.
+  - Waits for newly arrived files to finish copying before queuing and tracks approved self-moves so filed items are not re-queued.
+- **Evidence-Based Destination Ranking & Filename Suggestions**
+  - Explains why each candidate destination ranked where it did using folder paths, names of files already stored in candidate folders (names only), and the incoming file's name, metadata, and extracted text content (`.pdf` via PdfPig, `.docx`/`.xlsx`/`.pptx` OpenXML, and plain-text/code formats).
+  - Supports choosing lower-ranked destinations, browsing to any folder, proposing/creating new folders, or keeping files in place.
+  - Treats filename suggestions independently of destination choices while preserving file extensions.
+- **Profiles, Rules & Prompt Library**
+  - Save, load, edit, and delete (with confirmation) named profiles reusable across monitored folders and one-time sessions.
+  - Configurable file-type filters (**All files**, **Documents**, **Images**, **Audio**, **Video**, **Archives**, **Code & Data**, **Spreadsheets**, **Ebooks**, and always-editable **Custom extensions**), per-profile **Exclude folders / patterns** (folder names and wildcards), content-analysis toggles, filename/metadata weighting, subfolder eligibility, and new-folder suggestions.
+  - Plain-language custom instructions plus editable task prompts (**Understand the incoming file**, **Rank destination folders**, **Suggest filenames**) with per-prompt **Load**, **Update**, **Rename...**, **Save to Library...**, **Delete**, and **Restore default** controls backed by a reusable **Prompt Library**.
+- **AI Providers & Local Evidence Engine**
+  - Supports **OpenAI**, **Google (Gemini)**, **Anthropic**, and **OpenRouter** with live provider model listing, search/filtering, and encrypted per-user API key storage.
+  - Includes a built-in local evidence engine for offline or fallback ranking.
+- **History, Corrections & Undo**
+  - Records original and current locations, alternative destinations considered, batch groupings, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
+  - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, and single or **Batch Undo** with pre-restore previews and overwrite protection.
+- **System Tray, Startup & File Explorer Integration**
+  - Runs quietly in the Windows system tray with live queue counts, optional Windows notifications when monitored arrivals need a decision, **Pause All / Resume All**, and a **Start with Windows (minimized to tray)** setting.
+  - Remembers window size, position, maximized state, and pane splitter widths across restarts.
+  - Single-instance architecture with IPC forwarding and a File Explorer right-click command to organize selected files on demand (even inside paused monitored folders).
+
+## Requirements
+
+- Windows 10 or Windows 11 (64-bit)
+- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.1.0-win-x64/`)
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (only required for building from source)
+
+## Getting Started
+
+### Quick Launch
+
+Run [Launch Autofiler II.bat](Launch%20Autofiler%20II.bat) from the repository root. If the Release executable is not yet built, the script automatically builds `Autofiler.App` in `Release` mode and launches `AutofilerII.exe`.
+
+### Build and Run via CLI
+
+```powershell
+# Build the solution
+dotnet build AutofilerII.sln -c Release
+
+# Run the desktop application
+dotnet run --project src/Autofiler.App/Autofiler.App.csproj
+
+# Publish a self-contained Windows x64 release (no .NET runtime required)
+dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.1.0-win-x64
+```
+
+### Command-Line Options
+
+- `--minimized` — Start directly in the Windows system tray without showing the main window.
+- `--organize <path1> [path2 ...]` — Queue one or more files for immediate review (forwards to the running instance if already open).
+
+## Project Structure
+
+```text
+Autofiler II/
+├── AutofilerII.sln              # .NET solution file
+├── Launch Autofiler II.bat      # Convenience build-and-launch script
+├── README.md                    # Project documentation
+├── CHANGELOG.md                 # Version and change history
+├── AGENTS.md                    # Workspace automation rules for keeping docs updated
+├── src/
+│   ├── Autofiler.App/           # WPF desktop UI, dialogs, tray icon, single-instance bootstrap
+│   └── Autofiler.Core/          # Models, services, AI/local analysis, folder monitor, SQLite storage
+└── tests/
+    └── Autofiler.Tests/         # xUnit acceptance walkthrough, edge case, and model filtering tests
+```
+
+## Storage & Security
+
+- **Local Database**: Stored in `%LocalAppData%\AutofilerII\autofiler.db` using SQLite in WAL mode (profiles, prompt library, monitored folders, queue state, history, and settings).
+- **API Credentials**: Encrypted at rest using Windows DPAPI (`System.Security.Cryptography.ProtectedData`) scoped to the current Windows user.
+
+## Running Tests
+
+```powershell
+dotnet test AutofilerII.sln
+```
+
+The test suite covers end-to-end acceptance workflows, core edge cases (file stability, conflict handling, undo/corrections, self-move tracking), and AI model loading/filtering.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for a history of notable changes.

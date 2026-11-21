@@ -1,0 +1,144 @@
+<Window x:Class="Autofiler.App.Dialogs.FolderSetupDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Open Folder"
+        Width="600"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="{StaticResource AppBackgroundBrush}">
+    <StackPanel Margin="20">
+        <TextBlock x:Name="HeaderTitle" Text="Open Folder for One-Time Review" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,4" />
+        <TextBlock x:Name="HeaderSubtitle" Text="Choose a folder, profile, and scan depth. Monitoring is not enabled unless you explicitly choose Monitor Folder."
+                   Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,14" />
+
+        <!-- Folder Path -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="Folder" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="FolderPathBox" Padding="8,6" VerticalContentAlignment="Center" />
+                    <Button x:Name="BrowseFolderBtn" Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryButtonStyle}"
+                            Margin="8,0,0,0" Click="BrowseFolderBtn_Click" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Profile & Session Overrides -->
+        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Profile:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <ComboBox x:Name="ProfileCombo" Grid.Column="1" DisplayMemberPath="Name" Padding="6,4"
+                              SelectionChanged="ProfileCombo_SelectionChanged" />
+                </Grid>
+
+                <TextBlock x:Name="AiConfigText" Text="AI: OpenAI / gpt-4o-mini" Foreground="{StaticResource InfoBrush}"
+                           FontSize="12" Margin="0,0,0,10" />
+
+                <WrapPanel x:Name="SessionAdjustmentsPanel" Orientation="Vertical">
+                    <TextBlock Text="Session settings (from selected profile):" FontWeight="SemiBold" FontSize="12"
+                               Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="155" />
+                            <ColumnDefinition Width="6" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Eligible file types:" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        <ComboBox x:Name="FileTypeCombo" Grid.Column="1" Padding="6,3" SelectionChanged="FileTypeCombo_SelectionChanged">
+                            <ComboBoxItem Content="All files" Tag="AllFiles" />
+                            <ComboBoxItem Content="Documents" Tag="DocumentsOnly" />
+                            <ComboBoxItem Content="Images" Tag="Images" />
+                            <ComboBoxItem Content="Audio" Tag="Audio" />
+                            <ComboBoxItem Content="Video" Tag="Video" />
+                            <ComboBoxItem Content="Archives" Tag="Archives" />
+                            <ComboBoxItem Content="Code &amp; Data" Tag="CodeAndData" />
+                            <ComboBoxItem Content="Spreadsheets" Tag="Spreadsheets" />
+                            <ComboBoxItem Content="Ebooks" Tag="Ebooks" />
+                            <ComboBoxItem Content="Custom extensions" Tag="Custom" />
+                        </ComboBox>
+                        <TextBox x:Name="CustomExtBox" Grid.Column="3" Padding="6,3" VerticalContentAlignment="Center"
+                                 TextChanged="CustomExtBox_TextChanged"
+                                 ToolTip="Comma-separated extensions (e.g. .pdf, .mp4). Editing switches to Custom extensions for this session." />
+                    </Grid>
+                    <CheckBox x:Name="AnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,2" />
+                    <CheckBox x:Name="DeeperDestinationsCheck" Content="Allow deeper subfolders as destinations" Margin="0,2" />
+                    <CheckBox x:Name="AllowNewFoldersCheck" Content="Allow suggesting new folders" Margin="0,2" />
+                    <CheckBox x:Name="SuggestFilenamesCheck" Content="Suggest filenames" Margin="0,2" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Monitoring Options (only visible in Monitor mode) -->
+        <Border x:Name="MonitorOptionsCard" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12" Visibility="Collapsed">
+            <StackPanel>
+                <TextBlock Text="Monitoring settings" FontWeight="SemiBold" Margin="0,0,0,8" />
+
+                <Grid Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Monitoring depth:" VerticalAlignment="Center" />
+                    <ComboBox x:Name="MonitorDepthCombo" Grid.Column="1" Padding="6,4" SelectionChanged="MonitorDepthCombo_SelectionChanged">
+                        <ComboBoxItem Content="Root only" Tag="RootOnly" />
+                        <ComboBoxItem Content="Up to X levels deep" Tag="UpToLevels" />
+                        <ComboBoxItem Content="Entire folder tree" Tag="EntireTree" />
+                    </ComboBox>
+                    <StackPanel x:Name="MonitorLevelsPanel" Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0" Visibility="Collapsed">
+                        <TextBlock Text="Levels:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="MonitorLevelsBox" Width="46" Text="1" Padding="4,3" HorizontalContentAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+
+                <CheckBox x:Name="ReviewExistingCheck" Content="Review existing files" IsChecked="True" FontWeight="SemiBold"
+                          Checked="ReviewExistingCheck_Changed" Unchecked="ReviewExistingCheck_Changed" />
+                <TextBlock Text="When checked, existing eligible files at the scan depth below will be queued immediately. When unchecked, Autofiler II watches only for future arrivals."
+                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="20,2,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Scan Depth -->
+        <Border x:Name="ScanDepthCard" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,16">
+            <StackPanel>
+                <TextBlock Text="Scan depth (for existing files)" FontWeight="SemiBold" Margin="0,0,0,8" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="150" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Scan depth:" VerticalAlignment="Center" />
+                    <ComboBox x:Name="ScanDepthCombo" Grid.Column="1" Padding="6,4" SelectionChanged="ScanDepthCombo_SelectionChanged">
+                        <ComboBoxItem Content="Root only" Tag="RootOnly" />
+                        <ComboBoxItem Content="Up to X levels deep" Tag="UpToLevels" />
+                        <ComboBoxItem Content="Entire folder tree" Tag="EntireTree" />
+                    </ComboBox>
+                    <StackPanel x:Name="ScanLevelsPanel" Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0" Visibility="Collapsed">
+                        <TextBlock Text="Levels:" VerticalAlignment="Center" Margin="0,0,4,0" />
+                        <TextBox x:Name="ScanLevelsBox" Width="46" Text="1" Padding="4,3" HorizontalContentAlignment="Center" />
+                    </StackPanel>
+                </Grid>
+                <TextBlock Text="Level 0 is the selected root folder. Depth 1 includes the root and its immediate subfolders. Destination discovery remains independent of scan depth."
+                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,6,0,0" />
+            </StackPanel>
+        </Border>
+
+        <!-- Actions -->
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancel" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsCancel="True" />
+            <Button x:Name="ConfirmBtn" Content="Scan folder" Style="{StaticResource PrimaryButtonStyle}" IsDefault="True" Click="ConfirmBtn_Click" />
+        </StackPanel>
+    </StackPanel>
+</Window>

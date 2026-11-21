@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes to **Autofiler II** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Git repository configuration (`.gitignore` and `.gitattributes`) for .NET/WPF builds, release packages, and consistent line endings.
+- Assembly version and product metadata (`0.1.0`, `Autofiler II`) in `Autofiler.App` and `Autofiler.Core` project files, plus self-contained Windows x64 release packaging instructions in `README.md`.
+- Per-task **Update**, **Rename...**, and **Delete** buttons on all three task prompt rows (**Understand the incoming file**, **Rank destination folders**, and **Suggest filenames**) in the **Profiles & Prompts** tab to manage saved Prompt Library entries directly in place.
+- **Open File** and **Reveal in Explorer** actions in the Filing Queue inspector, Queue right-click context menu (including **Open Planned Destination Folder**), History detail pane, and History right-click context menu.
+- **Queue Search & Status Filter** bar to filter the Filing Queue by filename/folder and status (`Ready`, `Needs Decision`, `Deferred`, `Error`, `Analyzing`).
+- **Drag-and-Drop** support for dropping files or folders directly onto the Autofiler II window to analyze and queue them immediately.
+- **Bulk Queue Actions** (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**) for multi-selected queue items.
+- **Keyboard Shortcuts** (`Ctrl+F` to focus search, `Enter` in the filename box to apply, `Ctrl+Enter` to file selected ready items, `Delete` to remove from queue, `D` to defer/undefer, `O` to open file, `E` to reveal in Explorer, and `1`/`2`/`3` to pick top destination candidates).
+- Per-profile **Exclude folders / patterns** setting (`ExcludedFoldersAndPatterns`) supporting folder names and wildcard patterns (e.g. `Archive, node_modules, .git, *.bak`) honored across scanning, monitoring, and destination discovery.
+- Expanded **Eligible file types** presets in both the Profile Editor and Open Folder dialog with **Images**, **Audio**, **Video**, **Archives**, **Code & Data**, **Spreadsheets**, and **Ebooks** (in addition to **All files**, **Documents**, and **Custom extensions**).
+- Made the **Eligible file types** extensions field always editable and full-width: choosing a preset populates its extensions for easy inspection or tweaking, and editing the list automatically switches to **Custom extensions**.
+- Confirmation dialog on **Delete Profile** and an `(Active)` badge in the Saved Profiles list.
+- **Start with Windows (minimized to tray)** registration (`StartupRegistrationService`) and **Windows tray notifications** toggle in the **Settings** tab.
+- Persistent **Window size, position, maximized state, and pane splitter widths** across restarts.
+- System tray live **queued/decision count** in the menu and tooltip, **Windows tray notifications** when monitored folders queue files needing a decision, and **Pause All / Resume All** controls in both the tray menu and Monitored Folders tab.
+- **History Search** bar, **Select Same Batch** button, and **Batch Undo** (`BatchUndoPreviewDialog`) for previewing and restoring multiple selected history entries together.
+
+### Changed
+- Made text in the Filing Queue right-hand inspector pane (filename, current folder, analysis errors, evidence & understanding, destination ranking paths/reasons, and filename suggestions) selectable and copyable, while preserving active text selections during background queue refreshes.
+- Prompt Library dropdowns now preserve their selected entries across refreshes, prompt before overwriting when saving a duplicate entry name, confirm before deleting saved prompts, and disable row action buttons when no entry is selected.
+
+### Removed
+- Removed the redundant **Saved Prompt Library Entries** table below the task prompt editors in the **Profiles & Prompts** tab now that each task prompt row provides its own dropdown, **Load**, **Update**, **Save to Library...**, and **Delete** controls.
+
+### Fixed
+- Fixed header layout alignment on the task prompt rows so action buttons align cleanly to the right without colliding with labels.
+
+## [0.1.0] - 2026-11-20
+
+### Added
+- **WPF Desktop Application (`Autofiler.App`)**:
+  - Filing queue UI with status indicators, evidence-backed destination ranking, independent filename selection, batch filing counts, and explicit approval workflow.
+  - Dialogs for folder setup, moving history entries to alternative destinations, text input, and undo previews.
+  - System tray integration (`TrayIconManager`) with per-folder pause/resume controls and background monitoring when the main window is closed.
+  - Single-instance enforcement and IPC forwarding supporting `--minimized` and `--organize` command-line arguments.
+  - `Launch Autofiler II.bat` helper script to build and launch the Release binary.
+- **Core Filing Engine (`Autofiler.Core`)**:
+  - Folder monitoring (`FolderMonitorService`) with independent scan depth and monitoring depth (`RootOnly`, `UpToLevels`, `EntireTree`), file-copy stability checks, and self-move tracking (`SelfMoveTracker`).
+  - Destination discovery (`DestinationScanner`) inspecting folder paths and stored filenames only.
+  - File content extraction (`FileContentExtractor`) for PDF (via PdfPig), OpenXML Office documents (`.docx`, `.xlsx`, `.pptx`), and plain-text/source files.
+  - AI provider client (`AiProviderClient`) supporting OpenAI, Google, Anthropic, and OpenRouter with live model listing, model search/filtering (`ModelFilter`), and local evidence fallback (`LocalEvidenceEngine`).
+  - Filing execution (`FilingExecutionService`) with conflict-safe moves, keep-in-place handling, corrections, reprocessing, and verified undo.
+  - File Explorer right-click context menu registration (`ExplorerContextMenuService`).
+  - SQLite WAL persistence (`AutofilerDatabase`) in `%LocalAppData%\AutofilerII\autofiler.db` and Windows DPAPI credential encryption (`CredentialStore`).
+- **Automated Tests (`Autofiler.Tests`)**:
+  - xUnit test suite covering the end-to-end acceptance walkthrough, core edge cases, and AI model loading/filtering.

@@ -1,0 +1,63 @@
+<Window x:Class="Autofiler.App.Dialogs.MoveDestinationDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Move to Another Destination"
+        Width="580"
+        Height="440"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource AppBackgroundBrush}">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="Move File to Another Destination" FontSize="17" FontWeight="SemiBold" />
+            <TextBlock x:Name="CurrentFileText" Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+        </StackPanel>
+
+        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="Saved alternative destinations considered:" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <ListBox x:Name="CandidatesList" BorderThickness="0" SelectionChanged="CandidatesList_SelectionChanged">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="4,4">
+                                <DockPanel>
+                                    <TextBlock Text="{Binding FolderPath}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding ScorePercent, StringFormat={}{0}%}" Foreground="{StaticResource PrimaryBrush}"
+                                               FontWeight="SemiBold" DockPanel.Dock="Right" Margin="8,0,0,0" />
+                                </DockPanel>
+                                <TextBlock Text="{Binding Reason}" Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Border>
+
+        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="Selected destination folder:" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox x:Name="DestinationBox" Padding="8,6" VerticalContentAlignment="Center" />
+                    <Button Grid.Column="1" Content="Browse..." Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0"
+                            Click="BrowseBtn_Click" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancel" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsCancel="True" />
+            <Button Content="Move File Now" Style="{StaticResource PrimaryButtonStyle}" IsDefault="True" Click="ConfirmBtn_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

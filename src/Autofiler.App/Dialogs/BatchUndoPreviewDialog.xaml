@@ -1,0 +1,45 @@
+<Window x:Class="Autofiler.App.Dialogs.BatchUndoPreviewDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Batch Undo Preview"
+        Width="760"
+        Height="500"
+        MinWidth="600"
+        MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource AppBackgroundBrush}">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="Preview Batch Undo" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <TextBlock x:Name="SummaryText" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Border x:Name="WarningBanner" Grid.Row="1" Background="{StaticResource WarningSoftBrush}"
+                BorderBrush="{StaticResource WarningBrush}" BorderThickness="1" CornerRadius="6"
+                Padding="10" Margin="0,0,0,10" Visibility="Collapsed">
+            <TextBlock x:Name="WarningText" Foreground="{StaticResource WarningBrush}" TextWrapping="Wrap" />
+        </Border>
+
+        <DataGrid x:Name="PreviewGrid" Grid.Row="2" IsReadOnly="True" SelectionMode="Single" Margin="0,0,0,14">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="110" />
+                <DataGridTextColumn Header="File" Binding="{Binding DisplayFileName}" Width="160" />
+                <DataGridTextColumn Header="Restore To" Binding="{Binding RestorePathDisplay}" Width="*" />
+                <DataGridTextColumn Header="Details" Binding="{Binding Details}" Width="200" />
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Cancel" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsCancel="True" />
+            <Button x:Name="RestoreBtn" Content="Undo Moves" Style="{StaticResource PrimaryButtonStyle}"
+                    IsDefault="True" Click="RestoreBtn_Click" />
+        </StackPanel>
+    </Grid>
+</Window>

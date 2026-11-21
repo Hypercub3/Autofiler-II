@@ -1,0 +1,31 @@
+# Automatically normalize line endings for text files
+* text=auto
+
+# Keep Windows-specific files with CRLF
+*.sln text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Standard text/source files
+*.cs text diff=csharp
+*.csproj text
+*.xaml text
+*.xml text
+*.json text
+*.md text
+*.txt text
+*.yml text
+*.yaml text
+
+# Binary files
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.pdb binary

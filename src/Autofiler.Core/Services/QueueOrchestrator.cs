@@ -1,0 +1,939 @@
+using System.Collections.Concurrent;
+using Autofiler.Core.Models;
+using Autofiler.Core.Storage;
+
+namespace Autofiler.Core.Services;
+
+public sealed class MonitoredItemQueuedEventArgs : EventArgs
+{
+    public MonitoredFolder MonitoredFolder { get; }
+    public QueueItem Item { get; }
+
+    public MonitoredItemQueuedEventArgs(MonitoredFolder monitoredFolder, QueueItem item)
+    {
+        MonitoredFolder = monitoredFolder;
+        Item = item;
+    }
+}
+
+public sealed class QueueOrchestrator : IDisposable
+{
+    private readonly AutofilerDatabase _db;
+    private readonly CredentialStore _credentials;
+    private readonly IAiProviderClient _aiClient;
+    private readonly DestinationScanner _scanner;
+    private readonly FileAnalysisService _analysis;
+    private readonly FilingExecutionService _execution;
+    private readonly FolderMonitorService _monitor;
+    private readonly SemaphoreSlim _arrivalLock = new(1, 1);
+    private readonly ConcurrentDictionary<AiProviderType, List<string>> _modelCache = new();
+
+    public AutofilerDatabase Database => _db;
+    public CredentialStore Credentials => _credentials;
+    public FolderMonitorService Monitor => _monitor;
+
+    public event EventHandler? QueueChanged;
+    public event EventHandler? HistoryChanged;
+    public event EventHandler? MonitoredFoldersChanged;
+    public event EventHandler<MonitoredItemQueuedEventArgs>? MonitoredItemQueued;
+
+    public QueueOrchestrator(
+        AutofilerDatabase db,
+        IAiProviderClient? aiClient = null)
+    {
+        _db = db;
+        _credentials = new CredentialStore(db);
+        _aiClient = aiClient ?? new AiProviderClient();
+        _scanner = new DestinationScanner();
+        var extractor = new FileContentExtractor();
+        var localEngine = new LocalEvidenceEngine();
+        var selfMoves = new SelfMoveTracker();
+
+        _analysis = new FileAnalysisService(
+            extractor,
+            _scanner,
+            _aiClient,
+            localEngine,
+            _credentials);
+        _execution = new FilingExecutionService(db, selfMoves);
+        _monitor = new FolderMonitorService(db, selfMoves);
+        _monitor.FileArrived += OnMonitorFileArrived;
+    }
+
+    public bool TryGetCachedModels(AiProviderType provider, out List<string> models)
+    {
+        if (_modelCache.TryGetValue(provider, out var cached) && cached.Count > 0)
+        {
+            models = new List<string>(cached);
+            return true;
+        }
+        models = new List<string>();
+        return false;
+    }
+
+    public void InvalidateModelCache(AiProviderType? provider = null)
+    {
+        if (provider.HasValue)
+            _modelCache.TryRemove(provider.Value, out _);
+        else
+            _modelCache.Clear();
+    }
+
+    public async Task<ModelListResult> GetAvailableModelsAsync(
+        AiProviderType provider,
+        bool forceRefresh = false,
+        CancellationToken ct = default)
+    {
+        if (!forceRefresh && _modelCache.TryGetValue(provider, out var cached) && cached.Count > 0)
+        {
+            return new ModelListResult
+            {
+                Models = new List<string>(cached),
+                LoadedFromProvider = true,
+                StatusMessage = $"Loaded {cached.Count} models from {provider}."
+            };
+        }
+
+        var apiKey = _credentials.GetApiKey(provider);
+        if (provider != AiProviderType.OpenRouter && string.IsNullOrWhiteSpace(apiKey))
+        {
+            return new ModelListResult
+            {
+                Models = FilingProfile.GetDefaultModelsForProvider(provider).ToList(),
+                LoadedFromProvider = false,
+                StatusMessage = $"Showing default models for {provider} (configure API key to load all models)."
+            };
+        }
+
+        try
+        {
+            var fetched = await _aiClient.ListModelsAsync(provider, apiKey, ct);
+            if (fetched.Count > 0)
+            {
+                _modelCache[provider] = fetched;
+                return new ModelListResult
+                {
+                    Models = new List<string>(fetched),
+                    LoadedFromProvider = true,
+                    StatusMessage = $"Loaded {fetched.Count} models from {provider}."
+                };
+            }
+
+            return new ModelListResult
+            {
+                Models = FilingProfile.GetDefaultModelsForProvider(provider).ToList(),
+                LoadedFromProvider = false,
+                StatusMessage = $"No models returned by {provider}; showing default models."
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new ModelListResult
+            {
+                Models = FilingProfile.GetDefaultModelsForProvider(provider).ToList(),
+                LoadedFromProvider = false,
+                StatusMessage = $"Could not load models from {provider}: {ex.Message}"
+            };
+        }
+    }
+
+    public void StartMonitoring()
+    {
+        _monitor.ReloadAll();
+    }
+
+    public FilingProfile GetActiveProfile()
+    {
+        var settings = _db.GetSettings();
+        if (!string.IsNullOrWhiteSpace(settings.ActiveProfileId))
+        {
+            var found = _db.GetProfile(settings.ActiveProfileId);
+            if (found is not null)
+                return found;
+        }
+
+        var profiles = _db.GetProfiles();
+        return profiles.FirstOrDefault() ?? new FilingProfile();
+    }
+
+    public void SetActiveProfile(string profileId)
+    {
+        var settings = _db.GetSettings();
+        settings.ActiveProfileId = profileId;
+        _db.SaveSettings(settings);
+    }
+
+    // --- One-Time Open Folder Session ---
+
+    public async Task<List<QueueItem>> OpenOneTimeFolderScanAsync(
+        string rootPath,
+        FilingProfile profile,
+        DepthMode scanDepthMode,
+        int scanDepthLevels,
+        CancellationToken ct = default)
+    {
+        var normRoot = AutofilerDatabase.NormalizePath(rootPath);
+        var sessionId = Guid.NewGuid().ToString("N");
+        var files = _scanner.EnumerateEligibleFiles(normRoot, scanDepthMode, scanDepthLevels, profile);
+
+        var added = new List<QueueItem>();
+        foreach (var file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            var item = await EnqueueAndAnalyzeFileAsync(
+                file,
+                normRoot,
+                profile,
+                QueueItemSource.OneTimeSession,
+                sessionId: sessionId,
+                monitoredFolderId: null,
+                historyEntryId: null,
+                ct: ct);
+            if (item is not null)
+                added.Add(item);
+        }
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return added;
+    }
+
+    // --- Monitored Folders ---
+
+    public async Task<(MonitoredFolder Folder, List<QueueItem> QueuedItems)> SetupMonitoredFolderAsync(
+        string rootPath,
+        string profileId,
+        DepthMode monitorDepthMode,
+        int monitorDepthLevels,
+        bool reviewExistingFiles,
+        DepthMode scanDepthMode,
+        int scanDepthLevels,
+        CancellationToken ct = default)
+    {
+        var normRoot = AutofilerDatabase.NormalizePath(rootPath);
+        var existing = _db.GetMonitoredFolders()
+            .FirstOrDefault(f => string.Equals(f.RootPath, normRoot, StringComparison.OrdinalIgnoreCase));
+
+        var folder = existing ?? new MonitoredFolder { RootPath = normRoot };
+        folder.ProfileId = profileId;
+        folder.MonitoringDepthMode = monitorDepthMode;
+        folder.MonitoringDepthLevels = Math.Max(0, monitorDepthLevels);
+        folder.ReviewExistingOnSetup = reviewExistingFiles;
+        folder.IsPaused = false;
+
+        _db.SaveMonitoredFolder(folder);
+        _monitor.StartOrUpdateFolder(folder);
+        MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+
+        var queued = new List<QueueItem>();
+        if (reviewExistingFiles)
+        {
+            queued = await RunManualScanOnMonitoredFolderAsync(folder.Id, scanDepthMode, scanDepthLevels, ct);
+        }
+
+        return (folder, queued);
+    }
+
+    /// <summary>
+    /// Runs an on-demand scan at the chosen scan depth WITHOUT modifying the folder's monitoring depth.
+    /// </summary>
+    public async Task<List<QueueItem>> RunManualScanOnMonitoredFolderAsync(
+        string monitoredFolderId,
+        DepthMode scanDepthMode,
+        int scanDepthLevels,
+        CancellationToken ct = default)
+    {
+        var folder = _db.GetMonitoredFolder(monitoredFolderId)
+            ?? throw new InvalidOperationException("Monitored folder not found.");
+
+        var profile = _db.GetProfile(folder.ProfileId) ?? GetActiveProfile();
+        var files = _scanner.EnumerateEligibleFiles(folder.RootPath, scanDepthMode, scanDepthLevels, profile);
+
+        var added = new List<QueueItem>();
+        foreach (var file in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            var item = await EnqueueAndAnalyzeFileAsync(
+                file,
+                folder.RootPath,
+                profile,
+                QueueItemSource.Monitored,
+                sessionId: null,
+                monitoredFolderId: folder.Id,
+                historyEntryId: null,
+                ct: ct);
+            if (item is not null)
+                added.Add(item);
+        }
+
+        folder.LastScanAt = DateTimeOffset.UtcNow;
+        _db.SaveMonitoredFolder(folder);
+        MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return added;
+    }
+
+    public void UpdateMonitoredFolder(MonitoredFolder updated)
+    {
+        _db.SaveMonitoredFolder(updated);
+        _monitor.StartOrUpdateFolder(updated);
+        MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetMonitoredFolderPaused(string monitoredFolderId, bool paused)
+    {
+        var folder = _db.GetMonitoredFolder(monitoredFolderId);
+        if (folder is null) return;
+
+        folder.IsPaused = paused;
+        _db.SaveMonitoredFolder(folder);
+
+        if (paused)
+            _monitor.StopFolder(folder.Id);
+        else
+            _monitor.StartOrUpdateFolder(folder);
+
+        MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public int SetAllMonitoredFoldersPaused(bool paused)
+    {
+        var folders = _db.GetMonitoredFolders();
+        int changed = 0;
+        foreach (var folder in folders)
+        {
+            if (folder.IsPaused == paused)
+                continue;
+
+            folder.IsPaused = paused;
+            _db.SaveMonitoredFolder(folder);
+            if (paused)
+                _monitor.StopFolder(folder.Id);
+            else
+                _monitor.StartOrUpdateFolder(folder);
+            changed++;
+        }
+
+        if (changed > 0)
+            MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+        return changed;
+    }
+
+    public void RemoveMonitoredFolder(string monitoredFolderId)
+    {
+        _monitor.StopFolder(monitoredFolderId);
+        _db.DeleteMonitoredFolder(monitoredFolderId);
+        MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    // --- File Explorer Right-Click Explicit Command ---
+
+    /// <summary>
+    /// Opens one or more explicitly selected files for review even if their monitored folder is paused.
+    /// Other work in that paused folder stays paused.
+    /// </summary>
+    public async Task<List<QueueItem>> QueueExplicitFilesAsync(
+        IEnumerable<string> filePaths,
+        CancellationToken ct = default)
+    {
+        var monitoredFolders = _db.GetMonitoredFolders();
+        var activeProfile = GetActiveProfile();
+        var added = new List<QueueItem>();
+
+        foreach (var rawPath in filePaths)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rawPath) || !File.Exists(rawPath))
+                continue;
+
+            var normPath = AutofilerDatabase.NormalizePath(rawPath);
+            var parentDir = Path.GetDirectoryName(normPath) ?? string.Empty;
+
+            // Find deepest matching monitored folder (if any), regardless of whether it is paused!
+            var matchedFolder = monitoredFolders
+                .Where(m => DestinationScanner.GetRelativeDepth(m.RootPath, parentDir) >= 0)
+                .OrderByDescending(m => m.RootPath.Length)
+                .FirstOrDefault();
+
+            var rootPath = matchedFolder?.RootPath ?? parentDir;
+            var profile = matchedFolder is not null
+                ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile)
+                : activeProfile;
+
+            var item = await EnqueueAndAnalyzeFileAsync(
+                normPath,
+                rootPath,
+                profile,
+                QueueItemSource.ExplorerCommand,
+                sessionId: null,
+                monitoredFolderId: matchedFolder?.Id,
+                historyEntryId: null,
+                ct: ct);
+
+            if (item is not null)
+                added.Add(item);
+        }
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return added;
+    }
+
+    /// <summary>
+    /// Queues files and/or folders dropped onto the application window.
+    /// Dropped folders are scanned at root depth using the active profile; individual files are queued directly.
+    /// </summary>
+    public async Task<List<QueueItem>> QueueDroppedPathsAsync(
+        IEnumerable<string> paths,
+        FilingProfile? profileOverride = null,
+        CancellationToken ct = default)
+    {
+        var monitoredFolders = _db.GetMonitoredFolders();
+        var activeProfile = profileOverride ?? GetActiveProfile();
+        var added = new List<QueueItem>();
+
+        foreach (var rawPath in paths)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rawPath))
+                continue;
+
+            if (Directory.Exists(rawPath))
+            {
+                var normDir = AutofilerDatabase.NormalizePath(rawPath);
+                var sessionId = Guid.NewGuid().ToString("N");
+                var files = _scanner.EnumerateEligibleFiles(normDir, DepthMode.RootOnly, 0, activeProfile);
+                foreach (var file in files)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var item = await EnqueueAndAnalyzeFileAsync(
+                        file,
+                        normDir,
+                        activeProfile,
+                        QueueItemSource.OneTimeSession,
+                        sessionId: sessionId,
+                        monitoredFolderId: null,
+                        historyEntryId: null,
+                        ct: ct);
+                    if (item is not null)
+                        added.Add(item);
+                }
+            }
+            else if (File.Exists(rawPath))
+            {
+                var normPath = AutofilerDatabase.NormalizePath(rawPath);
+                var parentDir = Path.GetDirectoryName(normPath) ?? string.Empty;
+                var matchedFolder = monitoredFolders
+                    .Where(m => DestinationScanner.GetRelativeDepth(m.RootPath, parentDir) >= 0)
+                    .OrderByDescending(m => m.RootPath.Length)
+                    .FirstOrDefault();
+
+                var rootPath = matchedFolder?.RootPath ?? parentDir;
+                var profile = profileOverride
+                    ?? (matchedFolder is not null ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile) : activeProfile);
+
+                var item = await EnqueueAndAnalyzeFileAsync(
+                    normPath,
+                    rootPath,
+                    profile,
+                    QueueItemSource.OneTimeSession,
+                    sessionId: null,
+                    monitoredFolderId: matchedFolder?.Id,
+                    historyEntryId: null,
+                    ct: ct);
+                if (item is not null)
+                    added.Add(item);
+            }
+        }
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return added;
+    }
+
+    // --- Queue Decisions ---
+
+    public QueueItem? SelectDestinationCandidate(string queueItemId, string candidateFolderPath)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        var normTarget = AutofilerDatabase.NormalizePath(candidateFolderPath);
+        var cand = item.DestinationCandidates.FirstOrDefault(c =>
+            string.Equals(AutofilerDatabase.NormalizePath(c.FolderPath), normTarget, StringComparison.OrdinalIgnoreCase));
+
+        item.IsKeepInPlace = false;
+        item.PlannedDestinationFolder = normTarget;
+        item.IsManualDestinationSelection = true;
+        item.AnalysisError = null;
+
+        if (cand is not null && cand.IsProposedNewFolder)
+        {
+            item.IsProposedNewFolderSelected = true;
+            item.IsProposedNewFolderAccepted = true;
+        }
+        else
+        {
+            item.IsProposedNewFolderSelected = !Directory.Exists(normTarget);
+            item.IsProposedNewFolderAccepted = true;
+        }
+
+        item.RecalculateStatus();
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public QueueItem? SetCustomDestinationFolder(string queueItemId, string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return null;
+        return SelectDestinationCandidate(queueItemId, folderPath);
+    }
+
+    public QueueItem? AcceptProposedNewFolder(string queueItemId)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        var proposed = item.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+        if (proposed is null && !item.IsProposedNewFolderSelected)
+            return item;
+
+        var path = proposed?.FolderPath ?? item.PlannedDestinationFolder;
+        if (string.IsNullOrWhiteSpace(path))
+            return item;
+
+        item.IsKeepInPlace = false;
+        item.PlannedDestinationFolder = AutofilerDatabase.NormalizePath(path);
+        item.IsManualDestinationSelection = true;
+        item.IsProposedNewFolderSelected = true;
+        item.IsProposedNewFolderAccepted = true;
+        item.AnalysisError = null;
+        item.RecalculateStatus();
+
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public QueueItem? SetKeepInPlace(string queueItemId)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        item.IsKeepInPlace = true;
+        item.IsManualDestinationSelection = true;
+        item.IsProposedNewFolderSelected = false;
+        item.IsProposedNewFolderAccepted = false;
+        item.PlannedDestinationFolder = item.CurrentFolderPath;
+        item.PlannedFileName = item.OriginalFileName;
+        item.AnalysisError = null;
+        item.RecalculateStatus();
+
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public QueueItem? SetPlannedFilename(string queueItemId, string newFileName)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        // Changing filename NEVER alters the destination choice!
+        item.PlannedFileName = FilenameSanitizer.SanitizeSuggestedFileName(newFileName, item.OriginalFileName);
+        item.RecalculateStatus();
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public QueueItem? KeepOriginalFilename(string queueItemId)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        item.PlannedFileName = item.OriginalFileName;
+        item.RecalculateStatus();
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public QueueItem? SetDeferred(string queueItemId, bool deferred)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null) return null;
+
+        item.IsDeferred = deferred;
+        item.RecalculateStatus();
+        _db.SaveQueueItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return item;
+    }
+
+    public void RemoveQueueItem(string queueItemId)
+    {
+        _db.DeleteQueueItem(queueItemId);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public int RemoveQueueItems(IEnumerable<string> queueItemIds)
+    {
+        int count = 0;
+        foreach (var id in queueItemIds)
+        {
+            _db.DeleteQueueItem(id);
+            count++;
+        }
+        if (count > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return count;
+    }
+
+    public int ClearQueue()
+    {
+        var count = _db.GetQueueItems().Count;
+        if (count == 0)
+            return 0;
+        _db.ClearQueueItems();
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return count;
+    }
+
+    public int SetCustomDestinationFolderBulk(IEnumerable<string> queueItemIds, string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+            return 0;
+
+        var normTarget = AutofilerDatabase.NormalizePath(folderPath);
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+
+        foreach (var item in items)
+        {
+            var cand = item.DestinationCandidates.FirstOrDefault(c =>
+                string.Equals(AutofilerDatabase.NormalizePath(c.FolderPath), normTarget, StringComparison.OrdinalIgnoreCase));
+
+            item.IsKeepInPlace = false;
+            item.PlannedDestinationFolder = normTarget;
+            item.IsManualDestinationSelection = true;
+            item.AnalysisError = null;
+            item.IsProposedNewFolderSelected = cand is not null ? cand.IsProposedNewFolder : !Directory.Exists(normTarget);
+            item.IsProposedNewFolderAccepted = true;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+        }
+
+        if (items.Count > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return items.Count;
+    }
+
+    public int SetKeepInPlaceBulk(IEnumerable<string> queueItemIds)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+
+        foreach (var item in items)
+        {
+            item.IsKeepInPlace = true;
+            item.IsManualDestinationSelection = true;
+            item.IsProposedNewFolderSelected = false;
+            item.IsProposedNewFolderAccepted = false;
+            item.PlannedDestinationFolder = item.CurrentFolderPath;
+            item.PlannedFileName = item.OriginalFileName;
+            item.AnalysisError = null;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+        }
+
+        if (items.Count > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return items.Count;
+    }
+
+    public int KeepOriginalFilenameBulk(IEnumerable<string> queueItemIds)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+
+        foreach (var item in items)
+        {
+            item.PlannedFileName = item.OriginalFileName;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+        }
+
+        if (items.Count > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return items.Count;
+    }
+
+    public int SetDeferredBulk(IEnumerable<string> queueItemIds, bool toggle)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+
+        foreach (var item in items)
+        {
+            item.IsDeferred = toggle ? !item.IsDeferred : true;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+        }
+
+        if (items.Count > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return items.Count;
+    }
+
+    // --- Reprocessing (Queue & History) ---
+
+    public async Task<List<QueueItem>> ReprocessQueueItemsAsync(
+        IEnumerable<string> queueItemIds,
+        FilingProfile activeProfile,
+        CancellationToken ct = default)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+
+        foreach (var item in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            item.ProfileId = activeProfile.Id;
+            await _analysis.AnalyzeItemAsync(item, activeProfile, preserveManualDestination: true, ct: ct);
+            _db.SaveQueueItem(item);
+        }
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return items;
+    }
+
+    public async Task<List<QueueItem>> ReprocessHistoryEntriesAsync(
+        IEnumerable<string> historyEntryIds,
+        FilingProfile activeProfile,
+        CancellationToken ct = default)
+    {
+        var added = new List<QueueItem>();
+        foreach (var id in historyEntryIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var entry = _db.GetHistoryEntry(id);
+            if (entry is null)
+                continue;
+
+            var item = await EnqueueAndAnalyzeFileAsync(
+                entry.CurrentFullPath,
+                entry.RootPath,
+                activeProfile,
+                QueueItemSource.ReprocessFromHistory,
+                sessionId: null,
+                monitoredFolderId: entry.MonitoredFolderId,
+                historyEntryId: entry.Id,
+                ct: ct);
+
+            if (item is not null)
+                added.Add(item);
+        }
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        return added;
+    }
+
+    // --- Explicit Filing, Corrections & Undo ---
+
+    public FilingOutcome FileSingleItem(string queueItemId)
+    {
+        var item = GetQueueItem(queueItemId);
+        if (item is null)
+            return new FilingOutcome { QueueItemId = queueItemId, Succeeded = false, Message = "Queue item not found." };
+
+        var outcome = _execution.FileSingleItem(item);
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        if (outcome.Succeeded)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+        return outcome;
+    }
+
+    public BatchFilingResult FileReadyItems(IEnumerable<string>? onlyIds = null)
+    {
+        var all = _db.GetQueueItems();
+        if (onlyIds is not null)
+        {
+            var filter = new HashSet<string>(onlyIds);
+            all = all.Where(q => filter.Contains(q.Id)).ToList();
+        }
+
+        var ready = all.Where(q => q.IsReadyToFile).ToList();
+        var result = _execution.FileItems(ready);
+
+        QueueChanged?.Invoke(this, EventArgs.Empty);
+        if (result.SucceededCount > 0)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+
+        return result;
+    }
+
+    public FilingOutcome MoveHistoryItem(string historyEntryId, string newDestinationFolder, string? newFileName = null)
+    {
+        var entry = _db.GetHistoryEntry(historyEntryId);
+        if (entry is null)
+            return new FilingOutcome { Succeeded = false, Message = "History entry not found." };
+
+        var outcome = _execution.MoveHistoryItem(entry, newDestinationFolder, newFileName);
+        if (outcome.Succeeded)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+        return outcome;
+    }
+
+    public UndoPreview PreviewUndo(string historyEntryId)
+    {
+        var entry = _db.GetHistoryEntry(historyEntryId);
+        if (entry is null)
+            return new UndoPreview { HistoryEntryId = historyEntryId, CanUndo = false, ReasonIfCannotUndo = "History entry not found." };
+
+        return _execution.PreviewUndo(entry);
+    }
+
+    public List<UndoPreview> PreviewUndoBatch(IEnumerable<string> historyEntryIds)
+    {
+        var previews = new List<UndoPreview>();
+        foreach (var id in historyEntryIds)
+        {
+            previews.Add(PreviewUndo(id));
+        }
+        return previews;
+    }
+
+    public FilingOutcome UndoHistoryEntry(string historyEntryId)
+    {
+        var entry = _db.GetHistoryEntry(historyEntryId);
+        if (entry is null)
+            return new FilingOutcome { Succeeded = false, Message = "History entry not found." };
+
+        var outcome = _execution.UndoLastMove(entry);
+        if (outcome.Succeeded)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+        return outcome;
+    }
+
+    public BatchFilingResult UndoHistoryEntries(IEnumerable<string> historyEntryIds)
+    {
+        var entries = new List<HistoryEntry>();
+        foreach (var id in historyEntryIds)
+        {
+            var entry = _db.GetHistoryEntry(id);
+            if (entry is not null)
+                entries.Add(entry);
+        }
+
+        var result = _execution.UndoBatch(entries);
+        if (result.SucceededCount > 0)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+        return result;
+    }
+
+    // --- Helpers ---
+
+    public List<QueueItem> GetQueueItems() => _db.GetQueueItems();
+    public QueueItem? GetQueueItem(string id) => _db.GetQueueItems().FirstOrDefault(q => q.Id == id);
+    public List<HistoryEntry> GetHistoryEntries() => _db.GetHistoryEntries();
+    public List<MonitoredFolder> GetMonitoredFolders() => _db.GetMonitoredFolders();
+
+    private async Task<QueueItem?> EnqueueAndAnalyzeFileAsync(
+        string filePath,
+        string rootPath,
+        FilingProfile profile,
+        QueueItemSource sourceType,
+        string? sessionId,
+        string? monitoredFolderId,
+        string? historyEntryId,
+        CancellationToken ct)
+    {
+        var normPath = AutofilerDatabase.NormalizePath(filePath);
+        var normRoot = AutofilerDatabase.NormalizePath(rootPath);
+
+        // If this exact file is already in the queue, reprocess it instead of duplicating
+        var existing = _db.GetQueueItems().FirstOrDefault(q =>
+            string.Equals(AutofilerDatabase.NormalizePath(q.CurrentFullPath), normPath, StringComparison.OrdinalIgnoreCase));
+
+        QueueItem item;
+        bool preserveManual = false;
+        if (existing is not null)
+        {
+            item = existing;
+            item.ProfileId = profile.Id;
+            if (!string.IsNullOrWhiteSpace(historyEntryId))
+                item.HistoryEntryId = historyEntryId;
+            preserveManual = item.IsManualDestinationSelection;
+        }
+        else
+        {
+            item = new QueueItem
+            {
+                SourceType = sourceType,
+                SessionId = sessionId,
+                MonitoredFolderId = monitoredFolderId,
+                HistoryEntryId = historyEntryId,
+                RootPath = normRoot,
+                ProfileId = profile.Id,
+                CurrentFullPath = normPath,
+                CurrentFolderPath = Path.GetDirectoryName(normPath) ?? string.Empty,
+                OriginalFileName = Path.GetFileName(normPath),
+                PlannedFileName = Path.GetFileName(normPath),
+                Status = QueueItemStatus.Analyzing
+            };
+        }
+
+        _db.SaveQueueItem(item);
+        await _analysis.AnalyzeItemAsync(item, profile, preserveManualDestination: preserveManual, ct: ct);
+        _db.SaveQueueItem(item);
+        return item;
+    }
+
+    private async void OnMonitorFileArrived(object? sender, FileArrivedEventArgs e)
+    {
+        await _arrivalLock.WaitAsync();
+        try
+        {
+            var latestFolder = _db.GetMonitoredFolder(e.MonitoredFolder.Id);
+            if (latestFolder is null || latestFolder.IsPaused)
+                return;
+
+            var profile = _db.GetProfile(latestFolder.ProfileId) ?? GetActiveProfile();
+            if (!profile.IsFileEligible(e.FilePath, latestFolder.RootPath))
+                return;
+
+            var queuedItem = await EnqueueAndAnalyzeFileAsync(
+                e.FilePath,
+                latestFolder.RootPath,
+                profile,
+                QueueItemSource.Monitored,
+                sessionId: null,
+                monitoredFolderId: latestFolder.Id,
+                historyEntryId: null,
+                ct: CancellationToken.None);
+
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+            if (queuedItem is not null)
+                MonitoredItemQueued?.Invoke(this, new MonitoredItemQueuedEventArgs(latestFolder, queuedItem));
+        }
+        catch
+        {
+            // Keep monitor loop resilient
+        }
+        finally
+        {
+            _arrivalLock.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        _monitor.FileArrived -= OnMonitorFileArrived;
+        _monitor.Dispose();
+        _arrivalLock.Dispose();
+    }
+}
