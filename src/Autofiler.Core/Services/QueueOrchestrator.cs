@@ -4,6 +4,18 @@ using Autofiler.Core.Storage;
 
 namespace Autofiler.Core.Services;
 
+public sealed class CommonDestinationOption
+{
+    public string FolderPath { get; set; } = string.Empty;
+    public string RelativePath { get; set; } = string.Empty;
+    public int MatchCount { get; set; }
+    public int TotalSelectedCount { get; set; }
+    public double AverageScore { get; set; }
+    public bool IsProposedNewFolder { get; set; }
+
+    public int AverageScorePercent => (int)Math.Round(Math.Clamp(AverageScore, 0.0, 1.0) * 100);
+}
+
 public sealed class MonitoredItemQueuedEventArgs : EventArgs
 {
     public MonitoredFolder MonitoredFolder { get; }
@@ -604,16 +616,24 @@ public sealed class QueueOrchestrator : IDisposable
     }
 
     public int SetCustomDestinationFolderBulk(IEnumerable<string> queueItemIds, string folderPath)
+        => SetDestinationPathBulk(queueItemIds, folderPath);
+
+    public int SetDestinationPathBulk(IEnumerable<string> queueItemIds, string rawFolderPath)
     {
-        if (string.IsNullOrWhiteSpace(folderPath))
+        var trimmed = rawFolderPath?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
             return 0;
 
-        var normTarget = AutofilerDatabase.NormalizePath(folderPath);
+        bool isRooted = Path.IsPathRooted(trimmed);
         var ids = new HashSet<string>(queueItemIds);
         var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
 
         foreach (var item in items)
         {
+            var baseRoot = !string.IsNullOrWhiteSpace(item.RootPath) ? item.RootPath : item.CurrentFolderPath;
+            var resolved = isRooted ? trimmed : Path.Combine(baseRoot, trimmed);
+            var normTarget = AutofilerDatabase.NormalizePath(resolved);
+
             var cand = item.DestinationCandidates.FirstOrDefault(c =>
                 string.Equals(AutofilerDatabase.NormalizePath(c.FolderPath), normTarget, StringComparison.OrdinalIgnoreCase));
 
@@ -630,6 +650,93 @@ public sealed class QueueOrchestrator : IDisposable
         if (items.Count > 0)
             QueueChanged?.Invoke(this, EventArgs.Empty);
         return items.Count;
+    }
+
+    public static bool CanAcceptTopDestination(QueueItem item)
+    {
+        return !item.IsReadyToFile
+            && !item.IsDeferred
+            && item.Status is not (QueueItemStatus.Analyzing or QueueItemStatus.Filed)
+            && item.DestinationCandidates.Count > 0;
+    }
+
+    public int AcceptTopDestinationBulk(IEnumerable<string> queueItemIds)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        int updated = 0;
+
+        foreach (var item in items)
+        {
+            if (!CanAcceptTopDestination(item))
+                continue;
+
+            var top = item.DestinationCandidates[0];
+            var normTarget = AutofilerDatabase.NormalizePath(top.FolderPath);
+
+            item.IsKeepInPlace = false;
+            item.PlannedDestinationFolder = normTarget;
+            item.IsManualDestinationSelection = true;
+            item.AnalysisError = null;
+            item.IsProposedNewFolderSelected = top.IsProposedNewFolder || !Directory.Exists(normTarget);
+            item.IsProposedNewFolderAccepted = true;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+            updated++;
+        }
+
+        if (updated > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return updated;
+    }
+
+    public static bool HasPendingProposedNewFolder(QueueItem item)
+    {
+        if (item.IsDeferred || item.Status is QueueItemStatus.Analyzing or QueueItemStatus.Filed)
+            return false;
+
+        if (item.IsProposedNewFolderSelected && !item.IsProposedNewFolderAccepted &&
+            !string.IsNullOrWhiteSpace(item.PlannedDestinationFolder))
+        {
+            return true;
+        }
+
+        return !item.IsReadyToFile && item.DestinationCandidates.Any(c => c.IsProposedNewFolder);
+    }
+
+    public int AcceptProposedNewFoldersBulk(IEnumerable<string> queueItemIds)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        int updated = 0;
+
+        foreach (var item in items)
+        {
+            if (!HasPendingProposedNewFolder(item))
+                continue;
+
+            var proposed = item.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+            var targetPath = (item.IsProposedNewFolderSelected && !string.IsNullOrWhiteSpace(item.PlannedDestinationFolder))
+                ? item.PlannedDestinationFolder
+                : proposed?.FolderPath;
+
+            if (string.IsNullOrWhiteSpace(targetPath))
+                continue;
+
+            item.IsKeepInPlace = false;
+            item.PlannedDestinationFolder = AutofilerDatabase.NormalizePath(targetPath);
+            item.IsManualDestinationSelection = true;
+            item.IsProposedNewFolderSelected = true;
+            item.IsProposedNewFolderAccepted = true;
+            item.AnalysisError = null;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+            updated++;
+        }
+
+        if (updated > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return updated;
     }
 
     public int SetKeepInPlaceBulk(IEnumerable<string> queueItemIds)
@@ -672,6 +779,69 @@ public sealed class QueueOrchestrator : IDisposable
         return items.Count;
     }
 
+    public int ApplyTopSuggestedFilenameBulk(IEnumerable<string> queueItemIds)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        int updated = 0;
+
+        foreach (var item in items)
+        {
+            var topName = item.FilenameCandidates.FirstOrDefault()?.SuggestedName;
+            if (string.IsNullOrWhiteSpace(topName))
+                continue;
+
+            var sanitized = FilenameSanitizer.SanitizeSuggestedFileName(topName, item.OriginalFileName);
+            item.PlannedFileName = sanitized;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+            updated++;
+        }
+
+        if (updated > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return updated;
+    }
+
+    public int ApplyBatchRenameBulk(
+        IEnumerable<string> queueItemIds,
+        string? prefix,
+        string? suffix,
+        string? findText,
+        string? replaceText,
+        bool caseSensitive = false,
+        bool useOriginalNameAsBase = false)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        int updated = 0;
+
+        foreach (var item in items)
+        {
+            var nextName = FilenameSanitizer.ApplyBatchRename(
+                item.PlannedFileName,
+                item.OriginalFileName,
+                prefix,
+                suffix,
+                findText,
+                replaceText,
+                caseSensitive,
+                useOriginalNameAsBase);
+
+            if (string.Equals(nextName, item.PlannedFileName, StringComparison.Ordinal))
+                continue;
+
+            item.PlannedFileName = nextName;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+            updated++;
+        }
+
+        if (updated > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return updated;
+    }
+
     public int SetDeferredBulk(IEnumerable<string> queueItemIds, bool toggle)
     {
         var ids = new HashSet<string>(queueItemIds);
@@ -689,11 +859,93 @@ public sealed class QueueOrchestrator : IDisposable
         return items.Count;
     }
 
+    public int SetDeferredStateBulk(IEnumerable<string> queueItemIds, bool deferred)
+    {
+        var ids = new HashSet<string>(queueItemIds);
+        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        int changed = 0;
+
+        foreach (var item in items)
+        {
+            if (item.Status is QueueItemStatus.Analyzing or QueueItemStatus.Filed)
+                continue;
+            if (item.IsDeferred == deferred)
+                continue;
+
+            item.IsDeferred = deferred;
+            item.RecalculateStatus();
+            _db.SaveQueueItem(item);
+            changed++;
+        }
+
+        if (changed > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return changed;
+    }
+
+    public static List<CommonDestinationOption> FindCommonDestinationCandidates(
+        IEnumerable<QueueItem> items,
+        int maxResults = 8)
+    {
+        var list = items.ToList();
+        if (list.Count == 0 || maxResults <= 0)
+            return new List<CommonDestinationOption>();
+
+        var buckets = new Dictionary<string, (string FolderPath, string RelativePath, int Count, double ScoreSum, bool IsProposed)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in list)
+        {
+            var seenForItem = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cand in item.DestinationCandidates)
+            {
+                if (string.IsNullOrWhiteSpace(cand.FolderPath))
+                    continue;
+
+                var norm = AutofilerDatabase.NormalizePath(cand.FolderPath);
+                if (!seenForItem.Add(norm))
+                    continue;
+
+                var rel = string.IsNullOrWhiteSpace(cand.RelativePath) ? norm : cand.RelativePath;
+                if (buckets.TryGetValue(norm, out var existing))
+                {
+                    buckets[norm] = (
+                        existing.FolderPath,
+                        existing.RelativePath,
+                        existing.Count + 1,
+                        existing.ScoreSum + cand.Score,
+                        existing.IsProposed && cand.IsProposedNewFolder);
+                }
+                else
+                {
+                    buckets[norm] = (norm, rel, 1, cand.Score, cand.IsProposedNewFolder);
+                }
+            }
+        }
+
+        return buckets.Values
+            .OrderByDescending(b => b.Count)
+            .ThenByDescending(b => b.ScoreSum / b.Count)
+            .ThenBy(b => b.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Take(maxResults)
+            .Select(b => new CommonDestinationOption
+            {
+                FolderPath = b.FolderPath,
+                RelativePath = b.RelativePath,
+                MatchCount = b.Count,
+                TotalSelectedCount = list.Count,
+                AverageScore = b.ScoreSum / b.Count,
+                IsProposedNewFolder = b.IsProposed
+            })
+            .ToList();
+    }
+
     // --- Reprocessing (Queue & History) ---
 
     public async Task<List<QueueItem>> ReprocessQueueItemsAsync(
         IEnumerable<string> queueItemIds,
         FilingProfile activeProfile,
+        bool preserveManualDestination = true,
         CancellationToken ct = default)
     {
         var ids = new HashSet<string>(queueItemIds);
@@ -703,7 +955,7 @@ public sealed class QueueOrchestrator : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             item.ProfileId = activeProfile.Id;
-            await _analysis.AnalyzeItemAsync(item, activeProfile, preserveManualDestination: true, ct: ct);
+            await _analysis.AnalyzeItemAsync(item, activeProfile, preserveManualDestination: preserveManualDestination, ct: ct);
             _db.SaveQueueItem(item);
         }
 

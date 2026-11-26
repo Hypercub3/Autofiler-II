@@ -465,4 +465,227 @@ public sealed class CoreEdgeCaseTests : IDisposable
             Assert.True(items[0].IsReadyToFile);
         }
     }
+
+    [Fact]
+    public void BulkApproval_AcceptProposedNewFolders_And_AcceptTopDestination_RespectStateInvariants()
+    {
+        var dbPath = Path.Combine(_tempRoot, "bulk_approval.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "ApprovalRoot")).FullName;
+        var existingDest = Directory.CreateDirectory(Path.Combine(root, "Invoices")).FullName;
+        var proposedDest = Path.Combine(root, "Tax 2026");
+
+        var itemProposed = new QueueItem
+        {
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "tax_form.pdf"),
+            OriginalFileName = "tax_form.pdf",
+            PlannedFileName = "tax_form.pdf",
+            PlannedDestinationFolder = proposedDest,
+            IsProposedNewFolderSelected = true,
+            IsProposedNewFolderAccepted = false,
+            Status = QueueItemStatus.NeedsDecision,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = proposedDest, RelativePath = "Tax 2026", Score = 0.88, IsProposedNewFolder = true }
+            }
+        };
+
+        var itemNeedsDecision = new QueueItem
+        {
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "bill.pdf"),
+            OriginalFileName = "bill.pdf",
+            PlannedFileName = "bill.pdf",
+            Status = QueueItemStatus.NeedsDecision,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = existingDest, RelativePath = "Invoices", Score = 0.72, IsProposedNewFolder = false }
+            }
+        };
+
+        var itemDeferred = new QueueItem
+        {
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "later.pdf"),
+            OriginalFileName = "later.pdf",
+            PlannedFileName = "later.pdf",
+            IsDeferred = true,
+            Status = QueueItemStatus.Deferred,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = existingDest, RelativePath = "Invoices", Score = 0.90, IsProposedNewFolder = false }
+            }
+        };
+
+        db.SaveQueueItem(itemProposed);
+        db.SaveQueueItem(itemNeedsDecision);
+        db.SaveQueueItem(itemDeferred);
+
+        var allIds = new[] { itemProposed.Id, itemNeedsDecision.Id, itemDeferred.Id };
+
+        // Accept only pending proposed new folders
+        int proposedAccepted = orch.AcceptProposedNewFoldersBulk(allIds);
+        Assert.Equal(1, proposedAccepted);
+        var reloadedProposed = orch.GetQueueItem(itemProposed.Id)!;
+        Assert.True(reloadedProposed.IsReadyToFile);
+        Assert.True(reloadedProposed.IsProposedNewFolderAccepted);
+        Assert.False(Directory.Exists(proposedDest)); // Folder must NOT be created until explicit File!
+
+        // Undecided item is still NeedsDecision
+        Assert.Equal(QueueItemStatus.NeedsDecision, orch.GetQueueItem(itemNeedsDecision.Id)!.Status);
+
+        // Now accept top destination across all selected
+        int topAccepted = orch.AcceptTopDestinationBulk(allIds);
+        Assert.Equal(1, topAccepted);
+        var reloadedBill = orch.GetQueueItem(itemNeedsDecision.Id)!;
+        Assert.True(reloadedBill.IsReadyToFile);
+        Assert.Equal(existingDest, reloadedBill.PlannedDestinationFolder);
+
+        // Deferred item remains deferred
+        var reloadedDeferred = orch.GetQueueItem(itemDeferred.Id)!;
+        Assert.True(reloadedDeferred.IsDeferred);
+        Assert.Equal(QueueItemStatus.Deferred, reloadedDeferred.Status);
+    }
+
+    [Fact]
+    public void BulkFilenames_BatchRename_TopSuggestion_And_RelativeDestinationPath_WorkCorrectly()
+    {
+        var dbPath = Path.Combine(_tempRoot, "bulk_rename.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var rootA = Directory.CreateDirectory(Path.Combine(_tempRoot, "RootA")).FullName;
+        var rootB = Directory.CreateDirectory(Path.Combine(_tempRoot, "RootB")).FullName;
+
+        var item1 = new QueueItem
+        {
+            RootPath = rootA,
+            CurrentFolderPath = rootA,
+            CurrentFullPath = Path.Combine(rootA, "draft_q1_report.pdf"),
+            OriginalFileName = "draft_q1_report.pdf",
+            PlannedFileName = "Draft Q1 Report.pdf",
+            FilenameCandidates = new List<FilenameCandidate>
+            {
+                new() { SuggestedName = "Q1 Financial Summary.pdf", Score = 0.92 }
+            }
+        };
+
+        var item2 = new QueueItem
+        {
+            RootPath = rootB,
+            CurrentFolderPath = rootB,
+            CurrentFullPath = Path.Combine(rootB, "draft_q2_notes.docx"),
+            OriginalFileName = "draft_q2_notes.docx",
+            PlannedFileName = "Draft Q2 Notes.docx",
+            FilenameCandidates = new List<FilenameCandidate>
+            {
+                new() { SuggestedName = "Q2 Meeting Notes.docx", Score = 0.89 }
+            }
+        };
+
+        db.SaveQueueItem(item1);
+        db.SaveQueueItem(item2);
+        var ids = new[] { item1.Id, item2.Id };
+
+        // Relative destination path resolves per item's RootPath
+        Assert.Equal(2, orch.SetDestinationPathBulk(ids, @"Archive\2026"));
+        Assert.Equal(Path.Combine(rootA, "Archive", "2026"), orch.GetQueueItem(item1.Id)!.PlannedDestinationFolder);
+        Assert.Equal(Path.Combine(rootB, "Archive", "2026"), orch.GetQueueItem(item2.Id)!.PlannedDestinationFolder);
+        Assert.True(orch.GetQueueItem(item1.Id)!.IsReadyToFile);
+
+        // Apply batch rename (find/replace + prefix + suffix) while preserving extensions & destinations
+        int renamed = orch.ApplyBatchRenameBulk(
+            ids,
+            prefix: "2026 - ",
+            suffix: " - Final",
+            findText: "draft ",
+            replaceText: "",
+            caseSensitive: false,
+            useOriginalNameAsBase: false);
+        Assert.Equal(2, renamed);
+        Assert.Equal("2026 - Q1 Report - Final.pdf", orch.GetQueueItem(item1.Id)!.PlannedFileName);
+        Assert.Equal("2026 - Q2 Notes - Final.docx", orch.GetQueueItem(item2.Id)!.PlannedFileName);
+        // Destinations untouched by rename
+        Assert.Equal(Path.Combine(rootA, "Archive", "2026"), orch.GetQueueItem(item1.Id)!.PlannedDestinationFolder);
+
+        // Revert to top suggested filenames
+        Assert.Equal(2, orch.ApplyTopSuggestedFilenameBulk(ids));
+        Assert.Equal("Q1 Financial Summary.pdf", orch.GetQueueItem(item1.Id)!.PlannedFileName);
+        Assert.Equal("Q2 Meeting Notes.docx", orch.GetQueueItem(item2.Id)!.PlannedFileName);
+
+        // Batch rename starting from original filenames
+        Assert.Equal(2, orch.ApplyBatchRenameBulk(
+            ids,
+            prefix: "",
+            suffix: "_v2",
+            findText: "draft_",
+            replaceText: "final_",
+            caseSensitive: true,
+            useOriginalNameAsBase: true));
+        Assert.Equal("final_q1_report_v2.pdf", orch.GetQueueItem(item1.Id)!.PlannedFileName);
+        Assert.Equal("final_q2_notes_v2.docx", orch.GetQueueItem(item2.Id)!.PlannedFileName);
+    }
+
+    [Fact]
+    public async Task BulkDeferExplicit_CommonDestinations_And_ResetDecisionsReprocess_Work()
+    {
+        var dbPath = Path.Combine(_tempRoot, "bulk_defer_reprocess.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "MixedRoot")).FullName;
+        var invoicesDir = Directory.CreateDirectory(Path.Combine(root, "Invoices")).FullName;
+        var receiptsDir = Directory.CreateDirectory(Path.Combine(root, "Receipts")).FullName;
+        var manualDir = Directory.CreateDirectory(Path.Combine(root, "ManualTarget")).FullName;
+
+        var f1 = Path.Combine(root, "acme_invoice_1.txt");
+        var f2 = Path.Combine(root, "acme_invoice_2.txt");
+        File.WriteAllText(f1, "Acme monthly invoice");
+        File.WriteAllText(f2, "Acme invoice receipt");
+
+        var profile = orch.GetActiveProfile();
+        var queued = await orch.OpenOneTimeFolderScanAsync(root, profile, DepthMode.RootOnly, 0);
+        Assert.Equal(2, queued.Count);
+
+        var ids = queued.Select(q => q.Id).ToList();
+
+        // Explicit defer on mixed selection (1 already deferred, 1 not)
+        orch.SetDeferred(ids[0], true);
+        int deferredChanged = orch.SetDeferredStateBulk(ids, deferred: true);
+        Assert.Equal(1, deferredChanged); // Only the non-deferred item changed
+        Assert.All(orch.GetQueueItems(), q => Assert.True(q.IsDeferred));
+
+        // Explicit undefer on all
+        int undeferredChanged = orch.SetDeferredStateBulk(ids, deferred: false);
+        Assert.Equal(2, undeferredChanged);
+        Assert.All(orch.GetQueueItems(), q => Assert.False(q.IsDeferred));
+
+        // Common destination ranking across selected items
+        var common = QueueOrchestrator.FindCommonDestinationCandidates(orch.GetQueueItems());
+        Assert.NotEmpty(common);
+        Assert.Equal(2, common[0].MatchCount);
+        Assert.Equal(2, common[0].TotalSelectedCount);
+        Assert.Contains(common, c => string.Equals(c.FolderPath, invoicesDir, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(common, c => string.Equals(c.FolderPath, receiptsDir, StringComparison.OrdinalIgnoreCase));
+
+        // Manual destination preserved when preserveManualDestination=true, cleared when false
+        orch.SetCustomDestinationFolderBulk(ids, manualDir);
+        Assert.All(orch.GetQueueItems(), q => Assert.True(q.IsManualDestinationSelection));
+
+        await orch.ReprocessQueueItemsAsync(ids, profile, preserveManualDestination: true);
+        Assert.All(orch.GetQueueItems(), q =>
+        {
+            Assert.True(q.IsManualDestinationSelection);
+            Assert.Equal(manualDir, q.PlannedDestinationFolder);
+        });
+
+        await orch.ReprocessQueueItemsAsync(ids, profile, preserveManualDestination: false);
+        Assert.All(orch.GetQueueItems(), q => Assert.False(q.IsManualDestinationSelection));
+    }
 }

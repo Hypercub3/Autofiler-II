@@ -2,6 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Autofiler II"
+        Icon="Assets/autofiler.ico"
         Width="1320"
         Height="840"
         MinWidth="1040"
@@ -24,9 +25,8 @@
                 BorderThickness="0,0,0,1" Padding="18,12">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Background="{StaticResource PrimaryBrush}" CornerRadius="6" Width="30" Height="30" Margin="0,0,10,0">
-                        <TextBlock Text="AF" Foreground="White" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <Image Source="Assets/autofiler.png" Width="34" Height="34" Margin="0,0,10,0"
+                           RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" />
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Autofiler II" FontSize="17" FontWeight="Bold" />
                         <TextBlock x:Name="ActiveProfileSummaryText" Text="Active Profile: General Filing • OpenAI / gpt-4o-mini"
@@ -118,20 +118,53 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Left: Queue Table -->
-                        <DataGrid x:Name="QueueGrid" Grid.Column="0" SelectionChanged="QueueGrid_SelectionChanged" IsReadOnly="True">
+                        <DataGrid x:Name="QueueGrid" Grid.Column="0" SelectionChanged="QueueGrid_SelectionChanged"
+                                  PreviewMouseRightButtonDown="QueueGrid_PreviewMouseRightButtonDown"
+                                  ContextMenuOpening="QueueGrid_ContextMenuOpening"
+                                  IsReadOnly="True">
                             <DataGrid.ContextMenu>
-                                <ContextMenu>
-                                    <MenuItem Header="Open File (O)" Click="OpenSelectedQueueFileBtn_Click" />
-                                    <MenuItem Header="Reveal in Explorer (E)" Click="RevealSelectedQueueFileBtn_Click" />
-                                    <MenuItem Header="Open Planned Destination Folder" Click="OpenPlannedDestinationBtn_Click" />
+                                <ContextMenu x:Name="QueueContextMenu">
+                                    <MenuItem x:Name="QueueCtxFileSelected" Header="File Selected Ready (Ctrl+Enter)"
+                                              FontWeight="SemiBold" Click="QueueCtxFileSelected_Click" />
+                                    <MenuItem x:Name="QueueCtxAcceptTopDest" Header="Accept Top Suggested Destination"
+                                              Click="QueueCtxAcceptTopDest_Click" />
+                                    <MenuItem x:Name="QueueCtxAcceptProposedNew" Header="Accept Proposed New Folders"
+                                              Click="QueueCtxAcceptProposedNew_Click" />
                                     <Separator />
-                                    <MenuItem Header="Set Destination..." Click="BulkSetDestinationBtn_Click" />
-                                    <MenuItem Header="Keep in Place" Click="BulkKeepInPlaceBtn_Click" />
-                                    <MenuItem Header="Keep Original Filename" Click="BulkKeepOriginalNameBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxSetDestinationMenu" Header="Set Destination" />
+                                    <MenuItem x:Name="QueueCtxKeepInPlace" Header="Keep in Place"
+                                              Click="BulkKeepInPlaceBtn_Click" />
                                     <Separator />
-                                    <MenuItem Header="Reprocess Selected" Click="ReprocessQueueBtn_Click" />
-                                    <MenuItem Header="Defer / Undefer (D)" Click="ToggleDeferBtn_Click" />
-                                    <MenuItem Header="Remove from Queue (Del)" Click="RemoveQueueItemBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxUseTopFilename" Header="Use Top Suggested Filename"
+                                              Click="QueueCtxUseTopFilename_Click" />
+                                    <MenuItem x:Name="QueueCtxKeepOriginalFilename" Header="Keep Original Filename"
+                                              Click="BulkKeepOriginalNameBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxBatchRename" Header="Batch Rename..."
+                                              Click="QueueCtxBatchRename_Click" />
+                                    <Separator />
+                                    <MenuItem x:Name="QueueCtxDeferSelected" Header="Defer (D)"
+                                              Click="QueueCtxDeferSelected_Click" />
+                                    <MenuItem x:Name="QueueCtxUndeferSelected" Header="Undefer (D)"
+                                              Click="QueueCtxUndeferSelected_Click" />
+                                    <MenuItem x:Name="QueueCtxReprocessActive" Header="Reprocess Selected (Active Profile)"
+                                              Click="ReprocessQueueBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxReprocessWithProfileMenu" Header="Reprocess with Profile" />
+                                    <MenuItem x:Name="QueueCtxResetAndReprocess" Header="Reset Decisions &amp; Reprocess"
+                                              Click="QueueCtxResetAndReprocess_Click" />
+                                    <Separator />
+                                    <MenuItem x:Name="QueueCtxOpenFile" Header="Open File (O)"
+                                              Click="OpenSelectedQueueFileBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxRevealInExplorer" Header="Reveal in Explorer (E)"
+                                              Click="RevealSelectedQueueFileBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxOpenPlannedDest" Header="Open Planned Destination Folder"
+                                              Click="OpenPlannedDestinationBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxCopyPaths" Header="Copy File Path"
+                                              Click="QueueCtxCopyPaths_Click" />
+                                    <Separator />
+                                    <MenuItem x:Name="QueueCtxSelectMenu" Header="Select" />
+                                    <Separator />
+                                    <MenuItem x:Name="QueueCtxRemove" Header="Remove from Queue (Del)"
+                                              Click="RemoveQueueItemBtn_Click" />
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>

@@ -185,6 +185,36 @@ public sealed class TrayIconManager : IDisposable
 
     private static Icon CreateTrayIcon()
     {
+        try
+        {
+            var uri = new Uri("pack://application:,,,/Assets/autofiler.ico", UriKind.Absolute);
+            var streamInfo = System.Windows.Application.GetResourceStream(uri);
+            if (streamInfo?.Stream is not null)
+            {
+                using var stream = streamInfo.Stream;
+                return new Icon(stream, new Size(32, 32));
+            }
+        }
+        catch
+        {
+            // Fall through to executable icon / drawn fallback
+        }
+
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+            {
+                var associated = Icon.ExtractAssociatedIcon(exePath);
+                if (associated is not null)
+                    return associated;
+            }
+        }
+        catch
+        {
+            // Fall through to drawn fallback
+        }
+
         using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {

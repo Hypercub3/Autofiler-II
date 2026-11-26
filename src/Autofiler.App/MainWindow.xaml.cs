@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private readonly StartupRegistrationService _startupService = new();
     private bool _pendingRestoreMaximized;
     private string? _selectedQueueItemId;
+    private HashSet<string> _selectedQueueItemIds = new(StringComparer.Ordinal);
     private string? _lastInspectorFingerprint;
     private string? _selectedHistoryId;
     private string? _selectedProfileId;
@@ -437,24 +438,43 @@ public partial class MainWindow : Window
         FileReadyBtn.IsEnabled = readyCount > 0;
         ClearQueueBtn.IsEnabled = items.Count > 0;
 
-        // Re-select previous item if still present
-        QueueRowVm? toSelect = null;
-        if (!string.IsNullOrWhiteSpace(_selectedQueueItemId))
-            toSelect = rows.FirstOrDefault(r => r.Id == _selectedQueueItemId);
-        toSelect ??= rows.FirstOrDefault();
+        // Re-select previous item(s) if still present
+        var matchingRows = _selectedQueueItemIds.Count > 0
+            ? rows.Where(r => _selectedQueueItemIds.Contains(r.Id)).ToList()
+            : new List<QueueRowVm>();
 
-        if (toSelect is not null)
+        QueueRowVm? primarySelect = null;
+        if (matchingRows.Count > 1)
         {
-            QueueGrid.SelectedItem = toSelect;
-            _selectedQueueItemId = toSelect.Id;
+            QueueGrid.SelectedItems.Clear();
+            foreach (var row in matchingRows)
+                QueueGrid.SelectedItems.Add(row);
+
+            primarySelect = matchingRows.FirstOrDefault(r => r.Id == _selectedQueueItemId) ?? matchingRows[0];
+            _selectedQueueItemId = primarySelect.Id;
+            _selectedQueueItemIds = matchingRows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         }
         else
         {
-            _selectedQueueItemId = null;
+            primarySelect = matchingRows.FirstOrDefault()
+                ?? (!string.IsNullOrWhiteSpace(_selectedQueueItemId) ? rows.FirstOrDefault(r => r.Id == _selectedQueueItemId) : null)
+                ?? rows.FirstOrDefault();
+
+            if (primarySelect is not null)
+            {
+                QueueGrid.SelectedItem = primarySelect;
+                _selectedQueueItemId = primarySelect.Id;
+                _selectedQueueItemIds = new HashSet<string>(StringComparer.Ordinal) { primarySelect.Id };
+            }
+            else
+            {
+                _selectedQueueItemId = null;
+                _selectedQueueItemIds.Clear();
+            }
         }
         _suppressEvents = false;
 
-        RenderInspector(toSelect?.Item);
+        RenderInspector(primarySelect?.Item);
     }
 
     private List<QueueItem> ApplyQueueFilters(List<QueueItem> items)
@@ -499,9 +519,415 @@ public partial class MainWindow : Window
     private void QueueGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressEvents) return;
-        var row = QueueGrid.SelectedItem as QueueRowVm;
+        var selectedRows = GetSelectedQueueRows();
+        _selectedQueueItemIds = selectedRows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var row = QueueGrid.SelectedItem as QueueRowVm ?? selectedRows.FirstOrDefault();
         _selectedQueueItemId = row?.Id;
         RenderInspector(row?.Item);
+    }
+
+    private List<QueueRowVm> GetSelectedQueueRows()
+        => QueueGrid.SelectedItems.Cast<QueueRowVm>().ToList();
+
+    private IReadOnlyList<QueueRowVm> GetVisibleQueueRows()
+        => QueueGrid.ItemsSource as IReadOnlyList<QueueRowVm> ?? Array.Empty<QueueRowVm>();
+
+    private static string EscapeMenuHeader(string text)
+        => text.Replace("_", "__");
+
+    private static T? FindVisualParent<T>(DependencyObject? current) where T : DependencyObject
+    {
+        while (current is not null)
+        {
+            if (current is T match)
+                return match;
+
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private void QueueGrid_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        var row = FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
+        if (row is null)
+            return;
+
+        if (row.IsSelected)
+        {
+            // Keep existing multi-selection intact when right-clicking a selected row
+            if (QueueGrid.SelectedItems.Count > 1)
+            {
+                if (!QueueGrid.IsKeyboardFocusWithin)
+                    QueueGrid.Focus();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        // Right-clicking an unselected row selects it before opening the context menu
+        QueueGrid.SelectedItems.Clear();
+        row.IsSelected = true;
+        QueueGrid.SelectedItem = row.Item;
+        if (!QueueGrid.IsKeyboardFocusWithin)
+            QueueGrid.Focus();
+        e.Handled = true;
+    }
+
+    private void QueueGrid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        var allVisible = GetVisibleQueueRows();
+        if (allVisible.Count == 0)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var selected = GetSelectedQueueRows();
+        var selectedItems = selected.Select(r => r.Item).ToList();
+        int count = selected.Count;
+
+        // 1. Filing & Approval
+        int readyCount = selectedItems.Count(i => i.IsReadyToFile);
+        QueueCtxFileSelected.Header = count <= 1
+            ? "File This Item (Ctrl+Enter)"
+            : (readyCount == count
+                ? $"File {readyCount} Selected (Ctrl+Enter)"
+                : $"File {readyCount} Ready of {count} Selected (Ctrl+Enter)");
+        QueueCtxFileSelected.IsEnabled = readyCount > 0;
+
+        int acceptTopCount = selectedItems.Count(QueueOrchestrator.CanAcceptTopDestination);
+        QueueCtxAcceptTopDest.Header = count <= 1
+            ? "Accept Top Suggested Destination"
+            : $"Accept Top Suggested Destination ({acceptTopCount})";
+        QueueCtxAcceptTopDest.IsEnabled = acceptTopCount > 0;
+
+        int proposedCount = selectedItems.Count(QueueOrchestrator.HasPendingProposedNewFolder);
+        QueueCtxAcceptProposedNew.Header = proposedCount == 1
+            ? "Accept Proposed New Folder"
+            : $"Accept Proposed New Folders ({proposedCount})";
+        QueueCtxAcceptProposedNew.IsEnabled = proposedCount > 0;
+        QueueCtxAcceptProposedNew.Visibility = proposedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // 2. Destination Assignment Submenu (Browse, Enter New Path, Common Suggested Folders)
+        QueueCtxSetDestinationMenu.Header = count <= 1
+            ? "Set Destination"
+            : $"Set Destination ({count} Selected)";
+        QueueCtxSetDestinationMenu.IsEnabled = count > 0;
+        PopulateSetDestinationSubmenu(selected);
+
+        QueueCtxKeepInPlace.Header = count <= 1
+            ? "Keep in Place"
+            : $"Keep {count} Selected in Place";
+        QueueCtxKeepInPlace.IsEnabled = count > 0;
+
+        // 3. Filename Actions
+        int withFilenameSuggestions = selectedItems.Count(i => i.FilenameCandidates.Count > 0);
+        QueueCtxUseTopFilename.Header = count <= 1
+            ? "Use Top Suggested Filename"
+            : $"Use Top Suggested Filenames ({withFilenameSuggestions})";
+        QueueCtxUseTopFilename.IsEnabled = withFilenameSuggestions > 0;
+
+        QueueCtxKeepOriginalFilename.Header = count <= 1
+            ? "Keep Original Filename"
+            : $"Keep Original Filenames ({count})";
+        QueueCtxKeepOriginalFilename.IsEnabled = count > 0;
+
+        QueueCtxBatchRename.Header = count <= 1
+            ? "Batch Rename..."
+            : $"Batch Rename {count} Selected...";
+        QueueCtxBatchRename.IsEnabled = count > 0;
+
+        // 4. Status & Reprocessing
+        int deferrable = selectedItems.Count(i =>
+            !i.IsDeferred && i.Status is not (QueueItemStatus.Analyzing or QueueItemStatus.Filed));
+        int undeferrable = selectedItems.Count(i =>
+            i.IsDeferred && i.Status is not (QueueItemStatus.Analyzing or QueueItemStatus.Filed));
+
+        QueueCtxDeferSelected.Header = count <= 1 ? "Defer (D)" : $"Defer {deferrable} Selected";
+        QueueCtxDeferSelected.Visibility = (count == 0 || deferrable > 0) ? Visibility.Visible : Visibility.Collapsed;
+        QueueCtxDeferSelected.IsEnabled = deferrable > 0;
+
+        QueueCtxUndeferSelected.Header = count <= 1 ? "Undefer (D)" : $"Undefer {undeferrable} Selected";
+        QueueCtxUndeferSelected.Visibility = undeferrable > 0 ? Visibility.Visible : Visibility.Collapsed;
+        QueueCtxUndeferSelected.IsEnabled = undeferrable > 0;
+
+        var activeProfile = _orchestrator.GetActiveProfile();
+        QueueCtxReprocessActive.Header = count <= 1
+            ? "Reprocess (Active Profile)"
+            : $"Reprocess {count} Selected (Active Profile)";
+        QueueCtxReprocessActive.ToolTip = $"Re-analyze using \"{activeProfile.Name}\" while preserving manual destination selections";
+        QueueCtxReprocessActive.IsEnabled = count > 0;
+
+        QueueCtxReprocessWithProfileMenu.Header = count <= 1
+            ? "Reprocess with Profile"
+            : $"Reprocess {count} Selected with Profile";
+        QueueCtxReprocessWithProfileMenu.IsEnabled = count > 0;
+        PopulateReprocessProfileSubmenu(activeProfile);
+
+        QueueCtxResetAndReprocess.Header = count <= 1
+            ? "Reset Decisions & Reprocess"
+            : $"Reset Decisions & Reprocess ({count})";
+        QueueCtxResetAndReprocess.IsEnabled = count > 0;
+
+        // 5. File / Explorer / Clipboard Utilities
+        if (count == 1)
+        {
+            QueueCtxOpenFile.Header = "Open File (O)";
+            QueueCtxOpenFile.IsEnabled = File.Exists(selectedItems[0].CurrentFullPath);
+
+            QueueCtxRevealInExplorer.Header = "Reveal in Explorer (E)";
+            QueueCtxRevealInExplorer.IsEnabled =
+                File.Exists(selectedItems[0].CurrentFullPath) || Directory.Exists(selectedItems[0].CurrentFolderPath);
+        }
+        else if (count > 1)
+        {
+            QueueCtxOpenFile.Header = "Open File (single item only)";
+            QueueCtxOpenFile.IsEnabled = false;
+
+            var uniqueCurrentFolders = GetDistinctExistingCurrentFolders(selectedItems);
+            QueueCtxRevealInExplorer.Header = uniqueCurrentFolders.Count <= 1
+                ? "Reveal Folder in Explorer (E)"
+                : $"Reveal Folders in Explorer ({uniqueCurrentFolders.Count})";
+            QueueCtxRevealInExplorer.IsEnabled = uniqueCurrentFolders.Count > 0;
+        }
+        else
+        {
+            QueueCtxOpenFile.Header = "Open File (O)";
+            QueueCtxOpenFile.IsEnabled = false;
+            QueueCtxRevealInExplorer.Header = "Reveal in Explorer (E)";
+            QueueCtxRevealInExplorer.IsEnabled = false;
+        }
+
+        var existingPlannedFolders = GetDistinctExistingPlannedDestinations(selectedItems);
+        QueueCtxOpenPlannedDest.Header = existingPlannedFolders.Count <= 1
+            ? "Open Planned Destination Folder"
+            : $"Open Planned Destination Folders ({existingPlannedFolders.Count})";
+        QueueCtxOpenPlannedDest.IsEnabled = existingPlannedFolders.Count > 0;
+
+        QueueCtxCopyPaths.Header = count <= 1 ? "Copy File Path" : $"Copy {count} File Paths";
+        QueueCtxCopyPaths.IsEnabled = count > 0;
+
+        // 6. Selection Helpers Submenu
+        PopulateQueueSelectSubmenu(allVisible, selected);
+
+        // 7. Remove
+        QueueCtxRemove.Header = count <= 1
+            ? "Remove from Queue (Del)"
+            : $"Remove {count} Selected from Queue (Del)";
+        QueueCtxRemove.IsEnabled = count > 0;
+    }
+
+    private void PopulateSetDestinationSubmenu(IReadOnlyList<QueueRowVm> selected)
+    {
+        QueueCtxSetDestinationMenu.Items.Clear();
+
+        var browseItem = new MenuItem { Header = "Browse Folder..." };
+        browseItem.Click += BulkSetDestinationBtn_Click;
+        QueueCtxSetDestinationMenu.Items.Add(browseItem);
+
+        var enterPathItem = new MenuItem { Header = "Enter New Path..." };
+        enterPathItem.Click += BulkEnterNewPathBtn_Click;
+        QueueCtxSetDestinationMenu.Items.Add(enterPathItem);
+
+        if (selected.Count == 0)
+            return;
+
+        QueueCtxSetDestinationMenu.Items.Add(new Separator());
+
+        var common = QueueOrchestrator.FindCommonDestinationCandidates(selected.Select(r => r.Item), maxResults: 8);
+        if (common.Count == 0)
+        {
+            QueueCtxSetDestinationMenu.Items.Add(new MenuItem
+            {
+                Header = "(No suggested folders available)",
+                IsEnabled = false
+            });
+            return;
+        }
+
+        foreach (var opt in common)
+        {
+            var newTag = opt.IsProposedNewFolder ? " [New]" : string.Empty;
+            var stats = selected.Count > 1
+                ? $" ({opt.MatchCount}/{opt.TotalSelectedCount} files • {opt.AverageScorePercent}%)"
+                : $" ({opt.AverageScorePercent}%)";
+
+            var candidateMenu = new MenuItem
+            {
+                Header = EscapeMenuHeader($"{opt.RelativePath}{newTag}{stats}"),
+                ToolTip = opt.FolderPath,
+                Tag = opt.FolderPath
+            };
+            candidateMenu.Click += (_, _) =>
+            {
+                var ids = GetSelectedQueueRows().Select(r => r.Id).ToList();
+                if (ids.Count == 0) return;
+                int updated = _orchestrator.SetCustomDestinationFolderBulk(ids, opt.FolderPath);
+                SetStatus($"Set destination to {opt.FolderPath} for {updated} item(s).");
+            };
+            QueueCtxSetDestinationMenu.Items.Add(candidateMenu);
+        }
+    }
+
+    private void PopulateReprocessProfileSubmenu(FilingProfile activeProfile)
+    {
+        QueueCtxReprocessWithProfileMenu.Items.Clear();
+        var profiles = _orchestrator.Database.GetProfiles();
+
+        foreach (var profile in profiles)
+        {
+            bool isActive = string.Equals(profile.Id, activeProfile.Id, StringComparison.Ordinal);
+            var label = isActive ? $"{profile.Name} (Active)" : profile.Name;
+            var profileItem = new MenuItem
+            {
+                Header = EscapeMenuHeader(label),
+                ToolTip = $"Reprocess selected items with {profile.Name} ({profile.AiProvider} / {profile.AiModel})"
+            };
+            var capturedProfile = profile;
+            profileItem.Click += async (_, _) =>
+                await ReprocessSelectedWithProfileAsync(capturedProfile, preserveManualDestination: true);
+            QueueCtxReprocessWithProfileMenu.Items.Add(profileItem);
+        }
+    }
+
+    private void PopulateQueueSelectSubmenu(IReadOnlyList<QueueRowVm> allVisible, IReadOnlyList<QueueRowVm> selected)
+    {
+        QueueCtxSelectMenu.Items.Clear();
+
+        var selectAll = new MenuItem { Header = $"Select All Visible ({allVisible.Count})" };
+        selectAll.Click += (_, _) => SelectQueueRows(allVisible, $"Selected all {allVisible.Count} visible item(s).");
+        QueueCtxSelectMenu.Items.Add(selectAll);
+
+        QueueCtxSelectMenu.Items.Add(new Separator());
+
+        AddStatusSelectMenuItem(allVisible, "All Ready", r => r.Item.IsReadyToFile);
+        AddStatusSelectMenuItem(allVisible, "All Needs Decision", r => r.Item.Status == QueueItemStatus.NeedsDecision);
+        AddStatusSelectMenuItem(allVisible, "All Deferred", r => r.Item.Status == QueueItemStatus.Deferred);
+        AddStatusSelectMenuItem(allVisible, "All Errors", r => r.Item.Status == QueueItemStatus.Error);
+
+        QueueCtxSelectMenu.Items.Add(new Separator());
+
+        var primary = (QueueGrid.SelectedItem as QueueRowVm) ?? selected.FirstOrDefault();
+
+        var sameFolderRows = primary is null
+            ? new List<QueueRowVm>()
+            : allVisible.Where(r => string.Equals(
+                AutofilerDatabase.NormalizePath(r.Item.CurrentFolderPath),
+                AutofilerDatabase.NormalizePath(primary.Item.CurrentFolderPath),
+                StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var sameFolderMenu = new MenuItem
+        {
+            Header = $"Same Current Folder ({sameFolderRows.Count})",
+            IsEnabled = sameFolderRows.Count > 0,
+            ToolTip = primary?.Item.CurrentFolderPath
+        };
+        sameFolderMenu.Click += (_, _) =>
+            SelectQueueRows(sameFolderRows, $"Selected {sameFolderRows.Count} item(s) in the same current folder.");
+        QueueCtxSelectMenu.Items.Add(sameFolderMenu);
+
+        var primaryDest = primary is null
+            ? null
+            : (primary.Item.IsKeepInPlace ? primary.Item.CurrentFolderPath : primary.Item.PlannedDestinationFolder);
+
+        var sameDestRows = string.IsNullOrWhiteSpace(primaryDest)
+            ? new List<QueueRowVm>()
+            : allVisible.Where(r =>
+            {
+                var dest = r.Item.IsKeepInPlace ? r.Item.CurrentFolderPath : r.Item.PlannedDestinationFolder;
+                return !string.IsNullOrWhiteSpace(dest) && string.Equals(
+                    AutofilerDatabase.NormalizePath(dest),
+                    AutofilerDatabase.NormalizePath(primaryDest),
+                    StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+
+        var sameDestMenu = new MenuItem
+        {
+            Header = $"Same Planned Destination ({sameDestRows.Count})",
+            IsEnabled = sameDestRows.Count > 0,
+            ToolTip = primaryDest
+        };
+        sameDestMenu.Click += (_, _) =>
+            SelectQueueRows(sameDestRows, $"Selected {sameDestRows.Count} item(s) sharing the same planned destination.");
+        QueueCtxSelectMenu.Items.Add(sameDestMenu);
+    }
+
+    private void AddStatusSelectMenuItem(
+        IReadOnlyList<QueueRowVm> allVisible,
+        string label,
+        Func<QueueRowVm, bool> predicate)
+    {
+        var matches = allVisible.Where(predicate).ToList();
+        var item = new MenuItem
+        {
+            Header = $"{label} ({matches.Count})",
+            IsEnabled = matches.Count > 0
+        };
+        item.Click += (_, _) => SelectQueueRows(matches, $"Selected {matches.Count} item(s) ({label}).");
+        QueueCtxSelectMenu.Items.Add(item);
+    }
+
+    private void SelectQueueRows(IReadOnlyList<QueueRowVm> targetRows, string statusMessage)
+    {
+        if (targetRows.Count == 0)
+            return;
+
+        _suppressEvents = true;
+        QueueGrid.SelectedItems.Clear();
+        foreach (var row in targetRows)
+            QueueGrid.SelectedItems.Add(row);
+        _selectedQueueItemIds = targetRows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        _selectedQueueItemId = targetRows[0].Id;
+        _suppressEvents = false;
+
+        RenderInspector(targetRows[0].Item);
+        SetStatus(statusMessage);
+    }
+
+    private static List<string> GetDistinctExistingCurrentFolders(IEnumerable<QueueItem> items)
+    {
+        return items
+            .Select(i => i.CurrentFolderPath)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static List<string> GetDistinctExistingPlannedDestinations(IEnumerable<QueueItem> items)
+    {
+        return items
+            .Select(i => i.IsKeepInPlace ? i.CurrentFolderPath : i.PlannedDestinationFolder)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+            .Select(p => p!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private void OpenFoldersInExplorerWithGuard(IReadOnlyList<string> folders, string contextLabel)
+    {
+        if (folders.Count == 0)
+        {
+            SetStatus("No existing folders to open.");
+            return;
+        }
+
+        if (folders.Count > 3)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                $"Open {folders.Count} separate File Explorer windows for {contextLabel}?",
+                "Open Multiple Folders",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        foreach (var folder in folders)
+            OpenFolderInExplorer(folder);
     }
 
     private void RenderInspector(QueueItem? item)
@@ -808,7 +1234,16 @@ public partial class MainWindow : Window
 
     private void RevealSelectedQueueFileBtn_Click(object sender, RoutedEventArgs e)
     {
-        var item = (QueueGrid.SelectedItem as QueueRowVm)?.Item
+        var selected = GetSelectedQueueRows();
+        if (selected.Count > 1)
+        {
+            var uniqueFolders = GetDistinctExistingCurrentFolders(selected.Select(r => r.Item));
+            OpenFoldersInExplorerWithGuard(uniqueFolders, "selected items");
+            return;
+        }
+
+        var item = selected.FirstOrDefault()?.Item
+            ?? (QueueGrid.SelectedItem as QueueRowVm)?.Item
             ?? (!string.IsNullOrWhiteSpace(_selectedQueueItemId) ? _orchestrator.GetQueueItem(_selectedQueueItemId) : null);
         if (item is null) return;
         RevealFileInExplorer(item.CurrentFullPath);
@@ -816,16 +1251,75 @@ public partial class MainWindow : Window
 
     private void OpenPlannedDestinationBtn_Click(object sender, RoutedEventArgs e)
     {
-        var item = (QueueGrid.SelectedItem as QueueRowVm)?.Item
+        var selected = GetSelectedQueueRows();
+        if (selected.Count > 1)
+        {
+            var uniqueFolders = GetDistinctExistingPlannedDestinations(selected.Select(r => r.Item));
+            OpenFoldersInExplorerWithGuard(uniqueFolders, "planned destinations");
+            return;
+        }
+
+        var item = selected.FirstOrDefault()?.Item
+            ?? (QueueGrid.SelectedItem as QueueRowVm)?.Item
             ?? (!string.IsNullOrWhiteSpace(_selectedQueueItemId) ? _orchestrator.GetQueueItem(_selectedQueueItemId) : null);
         if (item is null) return;
         var folder = item.IsKeepInPlace ? item.CurrentFolderPath : item.PlannedDestinationFolder;
         OpenFolderInExplorer(folder);
     }
 
+    private void QueueCtxFileSelected_Click(object sender, RoutedEventArgs e)
+    {
+        FileSelectedOrSingleShortcut();
+    }
+
+    private void QueueCtxAcceptTopDest_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedIds = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selectedIds.Count == 0) return;
+
+        int updated = _orchestrator.AcceptTopDestinationBulk(selectedIds);
+        SetStatus(updated > 0
+            ? $"Accepted top suggested destination for {updated} item(s)."
+            : "No selected items needed a top destination accepted.");
+    }
+
+    private void QueueCtxAcceptProposedNew_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedIds = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selectedIds.Count == 0) return;
+
+        int updated = _orchestrator.AcceptProposedNewFoldersBulk(selectedIds);
+        SetStatus(updated > 0
+            ? $"Accepted proposed new folder for {updated} item(s). Folders will be created only when you click File."
+            : "No selected items have a pending proposed new folder.");
+    }
+
+    private void BulkEnterNewPathBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows();
+        if (selected.Count == 0) return;
+
+        var first = selected[0].Item;
+        var prompt = selected.Count == 1
+            ? "Enter a full path or a subfolder relative to the root folder (folder will be created only when you file):"
+            : $"Enter a full path or a subfolder relative to each item's root folder for {selected.Count} selected item(s) (folders will be created only when you file):";
+
+        var dlg = new TextInputDialog("Enter Destination Folder Path", prompt, first.RootPath)
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        int updated = _orchestrator.SetDestinationPathBulk(selected.Select(r => r.Id), dlg.InputText);
+        if (updated > 0)
+            SetStatus($"Assigned destination path \"{dlg.InputText}\" to {updated} item(s).");
+    }
+
     private void BulkSetDestinationBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().ToList();
+        var selected = GetSelectedQueueRows();
         if (selected.Count == 0) return;
 
         var first = selected[0].Item;
@@ -845,7 +1339,7 @@ public partial class MainWindow : Window
 
     private void BulkKeepInPlaceBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().Select(r => r.Id).ToList();
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
         if (selected.Count == 0) return;
         int updated = _orchestrator.SetKeepInPlaceBulk(selected);
         SetStatus($"Marked {updated} item(s) to keep in place.");
@@ -853,15 +1347,87 @@ public partial class MainWindow : Window
 
     private void BulkKeepOriginalNameBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().Select(r => r.Id).ToList();
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
         if (selected.Count == 0) return;
         int updated = _orchestrator.KeepOriginalFilenameBulk(selected);
         SetStatus($"Reset planned filename to original name for {updated} item(s).");
     }
 
+    private void QueueCtxUseTopFilename_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selected.Count == 0) return;
+        int updated = _orchestrator.ApplyTopSuggestedFilenameBulk(selected);
+        SetStatus(updated > 0
+            ? $"Applied top suggested filename to {updated} item(s)."
+            : "None of the selected items have filename suggestions available.");
+    }
+
+    private void QueueCtxBatchRename_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows();
+        if (selected.Count == 0) return;
+
+        var dlg = new BatchRenameDialog(selected.Select(r => r.Item).ToList()) { Owner = this };
+        if (dlg.ShowDialog() != true)
+            return;
+
+        int updated = _orchestrator.ApplyBatchRenameBulk(
+            selected.Select(r => r.Id),
+            dlg.PrefixText,
+            dlg.SuffixText,
+            dlg.FindText,
+            dlg.ReplaceText,
+            caseSensitive: dlg.IsCaseSensitive,
+            useOriginalNameAsBase: dlg.UseOriginalNameAsBase);
+
+        SetStatus(updated > 0
+            ? $"Updated planned filename for {updated} item(s)."
+            : "No planned filenames were changed.");
+    }
+
+    private void QueueCtxDeferSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selected.Count == 0) return;
+        int changed = _orchestrator.SetDeferredStateBulk(selected, deferred: true);
+        SetStatus(changed > 0
+            ? $"Deferred {changed} item(s)."
+            : "Selected item(s) are already deferred.");
+    }
+
+    private void QueueCtxUndeferSelected_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selected.Count == 0) return;
+        int changed = _orchestrator.SetDeferredStateBulk(selected, deferred: false);
+        SetStatus(changed > 0
+            ? $"Undeferred {changed} item(s)."
+            : "None of the selected items were deferred.");
+    }
+
+    private void QueueCtxCopyPaths_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = GetSelectedQueueRows();
+        if (selected.Count == 0) return;
+
+        var text = string.Join(Environment.NewLine, selected.Select(r => r.Item.CurrentFullPath));
+        try
+        {
+            System.Windows.Clipboard.SetText(text);
+            SetStatus(selected.Count == 1
+                ? "Copied file path to clipboard."
+                : $"Copied {selected.Count} file paths to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Could not copy to clipboard: {ex.Message}");
+        }
+    }
+
     private void ToggleDeferBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().Select(r => r.Id).ToList();
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
         if (selected.Count == 0) return;
 
         int updated = _orchestrator.SetDeferredBulk(selected, toggle: true);
@@ -870,7 +1436,7 @@ public partial class MainWindow : Window
 
     private void RemoveQueueItemBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().Select(r => r.Id).ToList();
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
         if (selected.Count == 0) return;
 
         int removed = _orchestrator.RemoveQueueItems(selected);
@@ -897,13 +1463,36 @@ public partial class MainWindow : Window
 
     private async void ReprocessQueueBtn_Click(object sender, RoutedEventArgs e)
     {
-        var selected = QueueGrid.SelectedItems.Cast<QueueRowVm>().Select(r => r.Id).ToList();
+        var active = _orchestrator.GetActiveProfile();
+        await ReprocessSelectedWithProfileAsync(active, preserveManualDestination: true);
+    }
+
+    private async void QueueCtxResetAndReprocess_Click(object sender, RoutedEventArgs e)
+    {
+        var active = _orchestrator.GetActiveProfile();
+        await ReprocessSelectedWithProfileAsync(active, preserveManualDestination: false);
+    }
+
+    private async Task ReprocessSelectedWithProfileAsync(FilingProfile profile, bool preserveManualDestination)
+    {
+        var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
         if (selected.Count == 0) return;
 
-        var active = _orchestrator.GetActiveProfile();
-        SetStatus($"Reprocessing {selected.Count} item(s) with profile \"{active.Name}\"...");
-        await _orchestrator.ReprocessQueueItemsAsync(selected, active);
-        SetStatus($"Reprocessed {selected.Count} item(s). Manual destination selections were preserved.");
+        var verb = preserveManualDestination ? "Reprocessing" : "Resetting decisions and reprocessing";
+        SetStatus($"{verb} {selected.Count} item(s) with profile \"{profile.Name}\"...");
+        try
+        {
+            await _orchestrator.ReprocessQueueItemsAsync(selected, profile, preserveManualDestination: preserveManualDestination);
+            SetStatus(preserveManualDestination
+                ? $"Reprocessed {selected.Count} item(s) with \"{profile.Name}\". Manual destination selections were preserved."
+                : $"Reset decisions and reprocessed {selected.Count} item(s) with \"{profile.Name}\".");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Reprocess error: {ex.Message}");
+            System.Windows.MessageBox.Show(this, ex.Message, "Reprocess Error",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void RetrySelectedAnalysisBtn_Click(object sender, RoutedEventArgs e)

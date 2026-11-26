@@ -6,7 +6,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 
 - **Filing Queue & Explicit Approval**
   - Displays each queued file's current folder, original filename, planned filename, planned destination, and status (`Ready`, `Needs Decision`, `Deferred`, `Error`), with live search and status filtering.
-  - Supports drag-and-drop of files or folders onto the window, bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
+  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, and **Select** helpers), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
   - Preselects clear existing matches, leaves uncertain matches and proposed new folders pending until approved, and shows exact batch counts (e.g., `File 8 files`) before applying.
   - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
 - **One-Time Cleanup & Continuous Folder Monitoring**
@@ -43,7 +43,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 
 ### Quick Launch
 
-Run [Launch Autofiler II.bat](Launch%20Autofiler%20II.bat) from the repository root. If the Release executable is not yet built, the script automatically builds `Autofiler.App` in `Release` mode and launches `AutofilerII.exe`.
+Run **Launch Autofiler II** ([Launch Autofiler II.lnk](Launch%20Autofiler%20II.lnk), with the custom app icon) or [Launch Autofiler II.bat](Launch%20Autofiler%20II.bat) from the repository root. If the Release executable is not yet built, the launcher automatically builds `Autofiler.App` in `Release` mode and launches `AutofilerII.exe`.
 
 ### Build and Run via CLI
 
@@ -69,11 +69,12 @@ dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --se
 Autofiler II/
 ├── AutofilerII.sln              # .NET solution file
 ├── Launch Autofiler II.bat      # Convenience build-and-launch script
+├── Launch Autofiler II.lnk      # Windows launcher shortcut with custom app icon
 ├── README.md                    # Project documentation
 ├── CHANGELOG.md                 # Version and change history
 ├── AGENTS.md                    # Workspace automation rules for keeping docs updated
 ├── src/
-│   ├── Autofiler.App/           # WPF desktop UI, dialogs, tray icon, single-instance bootstrap
+│   ├── Autofiler.App/           # WPF desktop UI, custom icon assets, dialogs, tray icon, single-instance bootstrap
 │   └── Autofiler.Core/          # Models, services, AI/local analysis, folder monitor, SQLite storage
 └── tests/
     └── Autofiler.Tests/         # xUnit acceptance walkthrough, edge case, and model filtering tests

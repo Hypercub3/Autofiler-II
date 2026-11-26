@@ -9,10 +9,16 @@
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>Autofiler.App</RootNamespace>
     <AssemblyName>AutofilerII</AssemblyName>
+    <ApplicationIcon>Assets\autofiler.ico</ApplicationIcon>
     <Version>0.1.0</Version>
     <Product>Autofiler II</Product>
     <Description>Windows desktop application that analyzes files, ranks destination folders with evidence, suggests clean filenames, and files on explicit approval.</Description>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\autofiler.ico" />
+    <Resource Include="Assets\autofiler.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Autofiler.Core\Autofiler.Core.csproj" />

@@ -47,6 +47,43 @@ public static class FilenameSanitizer
     }
 
     /// <summary>
+    /// Applies a batch rename rule (find/replace, prefix, suffix) to a file's base name
+    /// while preserving the exact original extension and sanitizing invalid characters.
+    /// </summary>
+    public static string ApplyBatchRename(
+        string currentPlannedFileName,
+        string originalFileName,
+        string? prefix,
+        string? suffix,
+        string? findText,
+        string? replaceText,
+        bool caseSensitive = false,
+        bool useOriginalNameAsBase = false)
+    {
+        var sourceName = useOriginalNameAsBase || string.IsNullOrWhiteSpace(currentPlannedFileName)
+            ? originalFileName
+            : currentPlannedFileName;
+
+        var baseName = Path.GetFileNameWithoutExtension(sourceName);
+        if (string.IsNullOrWhiteSpace(baseName))
+            baseName = Path.GetFileNameWithoutExtension(originalFileName);
+
+        if (!string.IsNullOrEmpty(findText))
+        {
+            var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            baseName = baseName.Replace(findText, replaceText ?? string.Empty, comparison);
+        }
+
+        if (!string.IsNullOrEmpty(prefix))
+            baseName = prefix + baseName;
+
+        if (!string.IsNullOrEmpty(suffix))
+            baseName += suffix;
+
+        return SanitizeSuggestedFileName(baseName, originalFileName);
+    }
+
+    /// <summary>
     /// Cleans a proposed relative folder path and omits automatic document creation dates.
     /// </summary>
     public static string SanitizeProposedRelativeFolder(string relativeFolder)
