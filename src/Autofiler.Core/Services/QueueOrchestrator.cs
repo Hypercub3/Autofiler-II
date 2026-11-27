@@ -47,8 +47,27 @@ public sealed class MonitoredItemAutoFiledEventArgs : EventArgs
     }
 }
 
+public sealed class AnalysisProgressEventArgs : EventArgs
+{
+    public string FileName { get; }
+    public int CurrentIndex { get; }
+    public int TotalCount { get; }
+    public bool IsCompleted { get; }
+
+    public AnalysisProgressEventArgs(string fileName, int currentIndex, int totalCount, bool isCompleted)
+    {
+        FileName = fileName;
+        CurrentIndex = currentIndex;
+        TotalCount = totalCount;
+        IsCompleted = isCompleted;
+    }
+}
+
 public sealed class QueueOrchestrator : IDisposable
 {
+    private const string QueuedStatusMessage = "Queued for analysis...";
+    private const string ActiveAnalyzingStatusMessage = "Analyzing...";
+
     private readonly AutofilerDatabase _db;
     private readonly CredentialStore _credentials;
     private readonly IAiProviderClient _aiClient;
@@ -57,7 +76,11 @@ public sealed class QueueOrchestrator : IDisposable
     private readonly FilingExecutionService _execution;
     private readonly FolderMonitorService _monitor;
     private readonly SemaphoreSlim _arrivalLock = new(1, 1);
+    private readonly SemaphoreSlim _analysisLock = new(1, 1);
+    private readonly object _enqueueGate = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _activeItemAnalysisCts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<AiProviderType, List<string>> _modelCache = new();
+    private bool _disposed;
 
     public AutofilerDatabase Database => _db;
     public CredentialStore Credentials => _credentials;
@@ -68,6 +91,7 @@ public sealed class QueueOrchestrator : IDisposable
     public event EventHandler? MonitoredFoldersChanged;
     public event EventHandler<MonitoredItemQueuedEventArgs>? MonitoredItemQueued;
     public event EventHandler<MonitoredItemAutoFiledEventArgs>? MonitoredItemAutoFiled;
+    public event EventHandler<AnalysisProgressEventArgs>? AnalysisProgressChanged;
 
     public QueueOrchestrator(
         AutofilerDatabase db,
@@ -211,27 +235,28 @@ public sealed class QueueOrchestrator : IDisposable
     {
         var normRoot = AutofilerDatabase.NormalizePath(rootPath);
         var sessionId = Guid.NewGuid().ToString("N");
-        var files = _scanner.EnumerateEligibleFiles(normRoot, scanDepthMode, scanDepthLevels, profile);
+        var files = await Task.Run(
+            () => _scanner.EnumerateEligibleFiles(normRoot, scanDepthMode, scanDepthLevels, profile),
+            ct);
 
-        var added = new List<QueueItem>();
+        var staged = new List<StagedAnalysisEntry>(files.Count);
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            var item = await EnqueueAndAnalyzeFileAsync(
+            staged.Add(StageFileForAnalysis(
                 file,
                 normRoot,
                 profile,
                 QueueItemSource.OneTimeSession,
                 sessionId: sessionId,
                 monitoredFolderId: null,
-                historyEntryId: null,
-                ct: ct);
-            if (item is not null)
-                added.Add(item);
+                historyEntryId: null));
         }
 
-        QueueChanged?.Invoke(this, EventArgs.Empty);
-        return added;
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
     }
 
     // --- Monitored Folders ---
@@ -289,29 +314,34 @@ public sealed class QueueOrchestrator : IDisposable
             ?? throw new InvalidOperationException("Monitored folder not found.");
 
         var profile = _db.GetProfile(folder.ProfileId) ?? GetActiveProfile();
-        var files = _scanner.EnumerateEligibleFiles(folder.RootPath, scanDepthMode, scanDepthLevels, profile);
+        var files = await Task.Run(
+            () => _scanner.EnumerateEligibleFiles(folder.RootPath, scanDepthMode, scanDepthLevels, profile),
+            ct);
 
-        var added = new List<QueueItem>();
+        var staged = new List<StagedAnalysisEntry>(files.Count);
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            var item = await EnqueueAndAnalyzeFileAsync(
+            staged.Add(StageFileForAnalysis(
                 file,
                 folder.RootPath,
                 profile,
                 QueueItemSource.Monitored,
                 sessionId: null,
                 monitoredFolderId: folder.Id,
-                historyEntryId: null,
-                ct: ct);
-            if (item is not null)
-                added.Add(item);
+                historyEntryId: null));
         }
 
-        folder.LastScanAt = DateTimeOffset.UtcNow;
-        _db.SaveMonitoredFolder(folder);
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        var added = await AnalyzeStagedEntriesAsync(staged, ct);
+
+        var latestFolder = _db.GetMonitoredFolder(folder.Id) ?? folder;
+        latestFolder.LastScanAt = DateTimeOffset.UtcNow;
+        _db.SaveMonitoredFolder(latestFolder);
         MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
-        QueueChanged?.Invoke(this, EventArgs.Empty);
+        RaiseQueueChanged();
         return added;
     }
 
@@ -381,7 +411,7 @@ public sealed class QueueOrchestrator : IDisposable
     {
         var monitoredFolders = _db.GetMonitoredFolders();
         var activeProfile = GetActiveProfile();
-        var added = new List<QueueItem>();
+        var staged = new List<StagedAnalysisEntry>();
 
         foreach (var rawPath in filePaths)
         {
@@ -403,22 +433,20 @@ public sealed class QueueOrchestrator : IDisposable
                 ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile)
                 : activeProfile;
 
-            var item = await EnqueueAndAnalyzeFileAsync(
+            staged.Add(StageFileForAnalysis(
                 normPath,
                 rootPath,
                 profile,
                 QueueItemSource.ExplorerCommand,
                 sessionId: null,
                 monitoredFolderId: matchedFolder?.Id,
-                historyEntryId: null,
-                ct: ct);
-
-            if (item is not null)
-                added.Add(item);
+                historyEntryId: null));
         }
 
-        QueueChanged?.Invoke(this, EventArgs.Empty);
-        return added;
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
     }
 
     /// <summary>
@@ -432,7 +460,7 @@ public sealed class QueueOrchestrator : IDisposable
     {
         var monitoredFolders = _db.GetMonitoredFolders();
         var activeProfile = profileOverride ?? GetActiveProfile();
-        var added = new List<QueueItem>();
+        var staged = new List<StagedAnalysisEntry>();
 
         foreach (var rawPath in paths)
         {
@@ -444,21 +472,20 @@ public sealed class QueueOrchestrator : IDisposable
             {
                 var normDir = AutofilerDatabase.NormalizePath(rawPath);
                 var sessionId = Guid.NewGuid().ToString("N");
-                var files = _scanner.EnumerateEligibleFiles(normDir, DepthMode.RootOnly, 0, activeProfile);
+                var files = await Task.Run(
+                    () => _scanner.EnumerateEligibleFiles(normDir, DepthMode.RootOnly, 0, activeProfile),
+                    ct);
                 foreach (var file in files)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var item = await EnqueueAndAnalyzeFileAsync(
+                    staged.Add(StageFileForAnalysis(
                         file,
                         normDir,
                         activeProfile,
                         QueueItemSource.OneTimeSession,
                         sessionId: sessionId,
                         monitoredFolderId: null,
-                        historyEntryId: null,
-                        ct: ct);
-                    if (item is not null)
-                        added.Add(item);
+                        historyEntryId: null));
                 }
             }
             else if (File.Exists(rawPath))
@@ -474,22 +501,21 @@ public sealed class QueueOrchestrator : IDisposable
                 var profile = profileOverride
                     ?? (matchedFolder is not null ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile) : activeProfile);
 
-                var item = await EnqueueAndAnalyzeFileAsync(
+                staged.Add(StageFileForAnalysis(
                     normPath,
                     rootPath,
                     profile,
                     QueueItemSource.OneTimeSession,
                     sessionId: null,
                     monitoredFolderId: matchedFolder?.Id,
-                    historyEntryId: null,
-                    ct: ct);
-                if (item is not null)
-                    added.Add(item);
+                    historyEntryId: null));
             }
         }
 
-        QueueChanged?.Invoke(this, EventArgs.Empty);
-        return added;
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
     }
 
     // --- Queue Decisions ---
@@ -626,30 +652,46 @@ public sealed class QueueOrchestrator : IDisposable
 
     public void RemoveQueueItem(string queueItemId)
     {
-        _db.DeleteQueueItem(queueItemId);
-        QueueChanged?.Invoke(this, EventArgs.Empty);
+        CancelItemAnalysis(queueItemId);
+        lock (_enqueueGate)
+        {
+            _db.DeleteQueueItem(queueItemId);
+        }
+        RaiseQueueChanged();
     }
 
     public int RemoveQueueItems(IEnumerable<string> queueItemIds)
     {
         int count = 0;
-        foreach (var id in queueItemIds)
+        var idList = queueItemIds.ToList();
+        foreach (var id in idList)
+            CancelItemAnalysis(id);
+
+        lock (_enqueueGate)
         {
-            _db.DeleteQueueItem(id);
-            count++;
+            foreach (var id in idList)
+            {
+                _db.DeleteQueueItem(id);
+                count++;
+            }
         }
         if (count > 0)
-            QueueChanged?.Invoke(this, EventArgs.Empty);
+            RaiseQueueChanged();
         return count;
     }
 
     public int ClearQueue()
     {
-        var count = _db.GetQueueItems().Count;
-        if (count == 0)
-            return 0;
-        _db.ClearQueueItems();
-        QueueChanged?.Invoke(this, EventArgs.Empty);
+        CancelAllItemAnalyses();
+        int count;
+        lock (_enqueueGate)
+        {
+            count = _db.GetQueueItems().Count;
+            if (count == 0)
+                return 0;
+            _db.ClearQueueItems();
+        }
+        RaiseQueueChanged();
         return count;
     }
 
@@ -1037,19 +1079,47 @@ public sealed class QueueOrchestrator : IDisposable
         bool preserveManualDestination = true,
         CancellationToken ct = default)
     {
-        var ids = new HashSet<string>(queueItemIds);
-        var items = _db.GetQueueItems().Where(q => ids.Contains(q.Id)).ToList();
+        var ids = queueItemIds.Distinct(StringComparer.Ordinal).ToList();
+        if (ids.Count == 0)
+            return new List<QueueItem>();
 
-        foreach (var item in items)
+        foreach (var id in ids)
+            CancelItemAnalysis(id);
+
+        var staged = new List<StagedAnalysisEntry>(ids.Count);
+        lock (_enqueueGate)
         {
-            ct.ThrowIfCancellationRequested();
-            item.ProfileId = activeProfile.Id;
-            await _analysis.AnalyzeItemAsync(item, activeProfile, preserveManualDestination: preserveManualDestination, ct: ct);
-            _db.SaveQueueItem(item);
+            foreach (var id in ids)
+            {
+                var item = _db.GetQueueItem(id);
+                if (item is null)
+                    continue;
+
+                item.ProfileId = activeProfile.Id;
+                if (!preserveManualDestination)
+                {
+                    item.IsKeepInPlace = false;
+                    item.IsManualDestinationSelection = false;
+                    item.IsProposedNewFolderSelected = false;
+                    item.IsProposedNewFolderAccepted = false;
+                    item.PlannedDestinationFolder = null;
+                    item.PlannedFileName = item.OriginalFileName;
+                }
+
+                item.Status = QueueItemStatus.Analyzing;
+                item.StatusMessage = QueuedStatusMessage;
+                item.AnalysisError = null;
+                _db.SaveQueueItem(item);
+
+                bool keepManual = preserveManualDestination && (item.IsManualDestinationSelection || item.IsKeepInPlace);
+                staged.Add(new StagedAnalysisEntry(item, activeProfile, keepManual));
+            }
         }
 
-        QueueChanged?.Invoke(this, EventArgs.Empty);
-        return items;
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
     }
 
     public async Task<List<QueueItem>> ReprocessHistoryEntriesAsync(
@@ -1057,7 +1127,7 @@ public sealed class QueueOrchestrator : IDisposable
         FilingProfile activeProfile,
         CancellationToken ct = default)
     {
-        var added = new List<QueueItem>();
+        var staged = new List<StagedAnalysisEntry>();
         foreach (var id in historyEntryIds)
         {
             ct.ThrowIfCancellationRequested();
@@ -1065,22 +1135,42 @@ public sealed class QueueOrchestrator : IDisposable
             if (entry is null)
                 continue;
 
-            var item = await EnqueueAndAnalyzeFileAsync(
+            staged.Add(StageFileForAnalysis(
                 entry.CurrentFullPath,
                 entry.RootPath,
                 activeProfile,
                 QueueItemSource.ReprocessFromHistory,
                 sessionId: null,
                 monitoredFolderId: entry.MonitoredFolderId,
-                historyEntryId: entry.Id,
-                ct: ct);
-
-            if (item is not null)
-                added.Add(item);
+                historyEntryId: entry.Id));
         }
 
-        QueueChanged?.Invoke(this, EventArgs.Empty);
-        return added;
+        if (staged.Count > 0)
+            RaiseQueueChanged();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
+    }
+
+    /// <summary>
+    /// Resumes analysis for any queue items that remained in Analyzing status from an interrupted session.
+    /// </summary>
+    public async Task<List<QueueItem>> ResumeIncompleteQueueItemsAsync(CancellationToken ct = default)
+    {
+        var incomplete = _db.GetQueueItems()
+            .Where(q => q.Status == QueueItemStatus.Analyzing)
+            .ToList();
+        if (incomplete.Count == 0)
+            return new List<QueueItem>();
+
+        var fallbackProfile = GetActiveProfile();
+        var staged = incomplete.Select(item =>
+        {
+            var profile = _db.GetProfile(item.ProfileId) ?? fallbackProfile;
+            bool preserveManual = item.IsManualDestinationSelection || item.IsKeepInPlace;
+            return new StagedAnalysisEntry(item, profile, preserveManual);
+        }).ToList();
+
+        return await AnalyzeStagedEntriesAsync(staged, ct);
     }
 
     // --- Explicit Filing, Corrections & Undo ---
@@ -1179,59 +1269,248 @@ public sealed class QueueOrchestrator : IDisposable
     // --- Helpers ---
 
     public List<QueueItem> GetQueueItems() => _db.GetQueueItems();
-    public QueueItem? GetQueueItem(string id) => _db.GetQueueItems().FirstOrDefault(q => q.Id == id);
+    public QueueItem? GetQueueItem(string id) => _db.GetQueueItem(id);
     public List<HistoryEntry> GetHistoryEntries() => _db.GetHistoryEntries();
     public List<MonitoredFolder> GetMonitoredFolders() => _db.GetMonitoredFolders();
 
-    private async Task<QueueItem?> EnqueueAndAnalyzeFileAsync(
+    public static bool IsActivelyAnalyzing(QueueItem item)
+        => item.Status == QueueItemStatus.Analyzing &&
+           !string.Equals(item.StatusMessage, QueuedStatusMessage, StringComparison.Ordinal);
+
+    private void RaiseQueueChanged()
+        => QueueChanged?.Invoke(this, EventArgs.Empty);
+
+    private void RaiseAnalysisProgress(string fileName, int currentIndex, int totalCount, bool isCompleted)
+        => AnalysisProgressChanged?.Invoke(this, new AnalysisProgressEventArgs(fileName, currentIndex, totalCount, isCompleted));
+
+    private void CancelItemAnalysis(string queueItemId)
+    {
+        if (string.IsNullOrWhiteSpace(queueItemId))
+            return;
+        if (_activeItemAnalysisCts.TryRemove(queueItemId, out var cts))
+        {
+            try { cts.Cancel(); } catch { }
+        }
+    }
+
+    private void CancelAllItemAnalyses()
+    {
+        foreach (var key in _activeItemAnalysisCts.Keys.ToList())
+            CancelItemAnalysis(key);
+    }
+
+    private sealed record StagedAnalysisEntry(QueueItem Item, FilingProfile Profile, bool PreserveManual);
+
+    private StagedAnalysisEntry StageFileForAnalysis(
         string filePath,
         string rootPath,
         FilingProfile profile,
         QueueItemSource sourceType,
         string? sessionId,
         string? monitoredFolderId,
-        string? historyEntryId,
-        CancellationToken ct)
+        string? historyEntryId)
     {
         var normPath = AutofilerDatabase.NormalizePath(filePath);
         var normRoot = AutofilerDatabase.NormalizePath(rootPath);
 
-        // If this exact file is already in the queue, reprocess it instead of duplicating
-        var existing = _db.GetQueueItems().FirstOrDefault(q =>
-            string.Equals(AutofilerDatabase.NormalizePath(q.CurrentFullPath), normPath, StringComparison.OrdinalIgnoreCase));
+        lock (_enqueueGate)
+        {
+            var existing = _db.GetQueueItemByPath(normPath);
+            if (existing is not null)
+                CancelItemAnalysis(existing.Id);
 
-        QueueItem item;
-        bool preserveManual = false;
-        if (existing is not null)
-        {
-            item = existing;
-            item.ProfileId = profile.Id;
-            if (!string.IsNullOrWhiteSpace(historyEntryId))
-                item.HistoryEntryId = historyEntryId;
-            preserveManual = item.IsManualDestinationSelection;
-        }
-        else
-        {
-            item = new QueueItem
+            QueueItem item;
+            bool preserveManual = false;
+            if (existing is not null)
             {
-                SourceType = sourceType,
-                SessionId = sessionId,
-                MonitoredFolderId = monitoredFolderId,
-                HistoryEntryId = historyEntryId,
-                RootPath = normRoot,
-                ProfileId = profile.Id,
-                CurrentFullPath = normPath,
-                CurrentFolderPath = Path.GetDirectoryName(normPath) ?? string.Empty,
-                OriginalFileName = Path.GetFileName(normPath),
-                PlannedFileName = Path.GetFileName(normPath),
-                Status = QueueItemStatus.Analyzing
-            };
-        }
+                item = existing;
+                item.ProfileId = profile.Id;
+                if (!string.IsNullOrWhiteSpace(historyEntryId))
+                    item.HistoryEntryId = historyEntryId;
+                preserveManual = item.IsManualDestinationSelection || item.IsKeepInPlace;
+                item.Status = QueueItemStatus.Analyzing;
+                item.StatusMessage = QueuedStatusMessage;
+                item.AnalysisError = null;
+            }
+            else
+            {
+                item = new QueueItem
+                {
+                    SourceType = sourceType,
+                    SessionId = sessionId,
+                    MonitoredFolderId = monitoredFolderId,
+                    HistoryEntryId = historyEntryId,
+                    RootPath = normRoot,
+                    ProfileId = profile.Id,
+                    CurrentFullPath = normPath,
+                    CurrentFolderPath = Path.GetDirectoryName(normPath) ?? string.Empty,
+                    OriginalFileName = Path.GetFileName(normPath),
+                    PlannedFileName = Path.GetFileName(normPath),
+                    Status = QueueItemStatus.Analyzing,
+                    StatusMessage = QueuedStatusMessage
+                };
+            }
 
-        _db.SaveQueueItem(item);
-        await _analysis.AnalyzeItemAsync(item, profile, preserveManualDestination: preserveManual, ct: ct);
-        _db.SaveQueueItem(item);
-        return item;
+            _db.SaveQueueItem(item);
+            return new StagedAnalysisEntry(item, profile, preserveManual);
+        }
+    }
+
+    private async Task<List<QueueItem>> AnalyzeStagedEntriesAsync(
+        IReadOnlyList<StagedAnalysisEntry> staged,
+        CancellationToken ct)
+    {
+        var results = new List<QueueItem>(staged.Count);
+        for (int i = 0; i < staged.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var entry = staged[i];
+            var analyzed = await AnalyzeStagedItemAsync(
+                entry.Item.Id,
+                entry.Profile,
+                entry.PreserveManual,
+                currentIndex: i + 1,
+                totalCount: staged.Count,
+                ct: ct);
+            if (analyzed is not null)
+                results.Add(analyzed);
+        }
+        return results;
+    }
+
+    private async Task<QueueItem?> AnalyzeStagedItemAsync(
+        string queueItemId,
+        FilingProfile fallbackProfile,
+        bool preserveManual,
+        int currentIndex,
+        int totalCount,
+        CancellationToken ct)
+    {
+        await _analysisLock.WaitAsync(ct);
+        CancellationTokenSource? linkedCts = null;
+        try
+        {
+            if (_disposed)
+                return null;
+
+            QueueItem? working;
+            lock (_enqueueGate)
+            {
+                working = _db.GetQueueItem(queueItemId);
+                if (working is null)
+                    return null;
+
+                // Already finished by an overlapping request or already filed/resolved while waiting
+                if (working.Status != QueueItemStatus.Analyzing)
+                    return working;
+
+                working.StatusMessage = ActiveAnalyzingStatusMessage;
+                _db.SaveQueueItem(working);
+            }
+
+            var effectiveProfile = _db.GetProfile(working.ProfileId) ?? fallbackProfile;
+            bool effectivePreserveManual = preserveManual || working.IsManualDestinationSelection || working.IsKeepInPlace;
+
+            // Snapshot user-editable fields right before analysis starts so concurrent UI decisions survive
+            var prePlannedFileName = working.PlannedFileName;
+            bool preIsDeferred = working.IsDeferred;
+            bool preManualSelection = working.IsManualDestinationSelection;
+            bool preKeepInPlace = working.IsKeepInPlace;
+            var prePlannedDest = working.PlannedDestinationFolder;
+            bool preProposedSelected = working.IsProposedNewFolderSelected;
+            bool preProposedAccepted = working.IsProposedNewFolderAccepted;
+
+            RaiseQueueChanged();
+            RaiseAnalysisProgress(working.OriginalFileName, currentIndex, totalCount, isCompleted: false);
+
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _activeItemAnalysisCts[queueItemId] = linkedCts;
+            var itemToken = linkedCts.Token;
+
+            try
+            {
+                await Task.Run(
+                    () => _analysis.AnalyzeItemAsync(
+                        working,
+                        effectiveProfile,
+                        preserveManualDestination: effectivePreserveManual,
+                        ct: itemToken),
+                    itemToken);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Item-level cancellation (removed, cleared, or superseded by a newer reprocess)
+                return _db.GetQueueItem(queueItemId);
+            }
+
+            QueueItem? saved;
+            lock (_enqueueGate)
+            {
+                var latestInDb = _db.GetQueueItem(queueItemId);
+                if (latestInDb is null)
+                    return null;
+
+                if (latestInDb.Status == QueueItemStatus.Filed)
+                    return latestInDb;
+
+                // Merge any manual decisions the user made while analysis was running
+                bool userChangedDestWhileAnalyzing =
+                    (latestInDb.IsManualDestinationSelection || latestInDb.IsKeepInPlace) &&
+                    (latestInDb.IsManualDestinationSelection != preManualSelection ||
+                     latestInDb.IsKeepInPlace != preKeepInPlace ||
+                     !string.Equals(latestInDb.PlannedDestinationFolder, prePlannedDest, StringComparison.OrdinalIgnoreCase) ||
+                     latestInDb.IsProposedNewFolderAccepted != preProposedAccepted);
+
+                if (userChangedDestWhileAnalyzing)
+                {
+                    working.IsKeepInPlace = latestInDb.IsKeepInPlace;
+                    working.PlannedDestinationFolder = latestInDb.PlannedDestinationFolder;
+                    working.IsManualDestinationSelection = latestInDb.IsManualDestinationSelection;
+                    working.IsProposedNewFolderSelected = latestInDb.IsProposedNewFolderSelected;
+                    working.IsProposedNewFolderAccepted = latestInDb.IsProposedNewFolderAccepted;
+                    if (!ShouldPreserveMissingFileError(working))
+                        working.AnalysisError = null;
+                }
+
+                bool userChangedFilenameWhileAnalyzing =
+                    !string.Equals(latestInDb.PlannedFileName, prePlannedFileName, StringComparison.Ordinal);
+                if (userChangedFilenameWhileAnalyzing)
+                {
+                    working.PlannedFileName = latestInDb.PlannedFileName;
+                }
+
+                if (latestInDb.IsDeferred != preIsDeferred)
+                {
+                    working.IsDeferred = latestInDb.IsDeferred;
+                }
+
+                if (working.Status != QueueItemStatus.Error || userChangedDestWhileAnalyzing || working.IsDeferred)
+                {
+                    if (working.Status == QueueItemStatus.Analyzing)
+                        working.Status = QueueItemStatus.NeedsDecision;
+                    working.RecalculateStatus();
+                }
+
+                _db.SaveQueueItem(working);
+                saved = working;
+            }
+
+            RaiseQueueChanged();
+            RaiseAnalysisProgress(saved.OriginalFileName, currentIndex, totalCount, isCompleted: currentIndex >= totalCount);
+            return saved;
+        }
+        finally
+        {
+            if (linkedCts is not null)
+            {
+                _activeItemAnalysisCts.TryRemove(new KeyValuePair<string, CancellationTokenSource>(queueItemId, linkedCts));
+                linkedCts.Dispose();
+            }
+            if (!_disposed)
+            {
+                try { _analysisLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     public static (bool Eligible, double TopScore, string? SkipReason) EvaluateAutoFileEligibility(
@@ -1274,39 +1553,84 @@ public sealed class QueueOrchestrator : IDisposable
 
     private async void OnMonitorFileArrived(object? sender, FileArrivedEventArgs e)
     {
-        await _arrivalLock.WaitAsync();
+        if (_disposed)
+            return;
+
+        StagedAnalysisEntry staged;
         try
         {
-            var latestFolder = _db.GetMonitoredFolder(e.MonitoredFolder.Id);
-            if (latestFolder is null || latestFolder.IsPaused)
+            var initialFolder = _db.GetMonitoredFolder(e.MonitoredFolder.Id);
+            if (initialFolder is null || initialFolder.IsPaused)
                 return;
 
             if (!File.Exists(e.FilePath))
                 return;
 
-            var profile = _db.GetProfile(latestFolder.ProfileId) ?? GetActiveProfile();
-            if (!profile.IsFileEligible(e.FilePath, latestFolder.RootPath))
+            var initialProfile = _db.GetProfile(initialFolder.ProfileId) ?? GetActiveProfile();
+            if (!initialProfile.IsFileEligible(e.FilePath, initialFolder.RootPath))
                 return;
 
-            var queuedItem = await EnqueueAndAnalyzeFileAsync(
+            // Stage immediately so newly arrived files show up in the queue right away even when multiple files arrive together
+            staged = StageFileForAnalysis(
                 e.FilePath,
-                latestFolder.RootPath,
-                profile,
+                initialFolder.RootPath,
+                initialProfile,
                 QueueItemSource.Monitored,
                 sessionId: null,
-                monitoredFolderId: latestFolder.Id,
-                historyEntryId: null,
+                monitoredFolderId: initialFolder.Id,
+                historyEntryId: null);
+            RaiseQueueChanged();
+        }
+        catch
+        {
+            return;
+        }
+
+        QueueItem? queuedItem;
+        try
+        {
+            queuedItem = await AnalyzeStagedItemAsync(
+                staged.Item.Id,
+                staged.Profile,
+                staged.PreserveManual,
+                currentIndex: 1,
+                totalCount: 1,
                 ct: CancellationToken.None);
+        }
+        catch
+        {
+            return;
+        }
+
+        if (_disposed || queuedItem is null)
+            return;
+
+        await _arrivalLock.WaitAsync();
+        try
+        {
+            // Reload latest state after analysis
+            queuedItem = _db.GetQueueItem(queuedItem.Id);
+            if (queuedItem is null)
+                return;
 
             // If the file disappeared before or during analysis, don't leave an orphaned missing-file entry
-            if (queuedItem is not null && !File.Exists(e.FilePath))
+            if (!File.Exists(e.FilePath))
             {
-                _db.DeleteQueueItem(queuedItem.Id);
-                QueueChanged?.Invoke(this, EventArgs.Empty);
+                lock (_enqueueGate)
+                {
+                    _db.DeleteQueueItem(queuedItem.Id);
+                }
+                RaiseQueueChanged();
                 return;
             }
 
-            if (queuedItem is not null && latestFolder.AutoFileEnabled)
+            var latestFolder = _db.GetMonitoredFolder(e.MonitoredFolder.Id);
+            if (latestFolder is null || latestFolder.IsPaused)
+                return;
+
+            var profile = _db.GetProfile(latestFolder.ProfileId) ?? staged.Profile;
+
+            if (latestFolder.AutoFileEnabled)
             {
                 var (eligible, topScore, _) = EvaluateAutoFileEligibility(queuedItem, latestFolder, profile);
                 if (eligible)
@@ -1329,7 +1653,7 @@ public sealed class QueueOrchestrator : IDisposable
 
                     if (outcome.Succeeded)
                     {
-                        QueueChanged?.Invoke(this, EventArgs.Empty);
+                        RaiseQueueChanged();
                         HistoryChanged?.Invoke(this, EventArgs.Empty);
                         MonitoredItemAutoFiled?.Invoke(
                             this,
@@ -1339,8 +1663,11 @@ public sealed class QueueOrchestrator : IDisposable
 
                     if (outcome.IsSourceMissing)
                     {
-                        _db.DeleteQueueItem(queuedItem.Id);
-                        QueueChanged?.Invoke(this, EventArgs.Empty);
+                        lock (_enqueueGate)
+                        {
+                            _db.DeleteQueueItem(queuedItem.Id);
+                        }
+                        RaiseQueueChanged();
                         return;
                     }
 
@@ -1351,9 +1678,12 @@ public sealed class QueueOrchestrator : IDisposable
                     queuedItem.StatusMessage = outcome.IsDestinationConflict
                         ? "Auto-file conflict — destination file already exists"
                         : "Auto-file failed — review in queue";
-                    _db.SaveQueueItem(queuedItem);
+                    lock (_enqueueGate)
+                    {
+                        _db.SaveQueueItem(queuedItem);
+                    }
 
-                    QueueChanged?.Invoke(this, EventArgs.Empty);
+                    RaiseQueueChanged();
                     MonitoredItemQueued?.Invoke(this, new MonitoredItemQueuedEventArgs(latestFolder, queuedItem));
                     return;
                 }
@@ -1362,13 +1692,15 @@ public sealed class QueueOrchestrator : IDisposable
                 {
                     int topPercent = (int)Math.Round(Math.Clamp(topScore, 0.0, 1.0) * 100);
                     queuedItem.StatusMessage = $"Ready ({topPercent}% — below {latestFolder.AutoFileMinScorePercent}% auto-file threshold)";
-                    _db.SaveQueueItem(queuedItem);
+                    lock (_enqueueGate)
+                    {
+                        _db.SaveQueueItem(queuedItem);
+                    }
+                    RaiseQueueChanged();
                 }
             }
 
-            QueueChanged?.Invoke(this, EventArgs.Empty);
-            if (queuedItem is not null)
-                MonitoredItemQueued?.Invoke(this, new MonitoredItemQueuedEventArgs(latestFolder, queuedItem));
+            MonitoredItemQueued?.Invoke(this, new MonitoredItemQueuedEventArgs(latestFolder, queuedItem));
         }
         catch
         {
@@ -1376,12 +1708,18 @@ public sealed class QueueOrchestrator : IDisposable
         }
         finally
         {
-            _arrivalLock.Release();
+            if (!_disposed)
+            {
+                try { _arrivalLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
     private async void OnMonitorFileRemoved(object? sender, FileRemovedEventArgs e)
     {
+        if (_disposed)
+            return;
+
         await _arrivalLock.WaitAsync();
         try
         {
@@ -1397,9 +1735,15 @@ public sealed class QueueOrchestrator : IDisposable
                 return;
 
             foreach (var item in matches)
-                _db.DeleteQueueItem(item.Id);
+                CancelItemAnalysis(item.Id);
 
-            QueueChanged?.Invoke(this, EventArgs.Empty);
+            lock (_enqueueGate)
+            {
+                foreach (var item in matches)
+                    _db.DeleteQueueItem(item.Id);
+            }
+
+            RaiseQueueChanged();
         }
         catch
         {
@@ -1407,15 +1751,23 @@ public sealed class QueueOrchestrator : IDisposable
         }
         finally
         {
-            _arrivalLock.Release();
+            if (!_disposed)
+            {
+                try { _arrivalLock.Release(); } catch (ObjectDisposedException) { }
+            }
         }
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+
         _monitor.FileArrived -= OnMonitorFileArrived;
         _monitor.FileRemoved -= OnMonitorFileRemoved;
         _monitor.Dispose();
+        CancelAllItemAnalyses();
         _arrivalLock.Dispose();
+        _analysisLock.Dispose();
     }
 }

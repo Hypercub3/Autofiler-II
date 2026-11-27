@@ -447,6 +447,39 @@ public sealed class AutofilerDatabase : IDisposable
         }
     }
 
+    public QueueItem? GetQueueItem(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+
+        lock (_gate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Json FROM QueueItems WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            var json = cmd.ExecuteScalar() as string;
+            return json is null ? null : JsonSerializer.Deserialize<QueueItem>(json, JsonOptions);
+        }
+    }
+
+    public QueueItem? GetQueueItemByPath(string currentFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(currentFullPath))
+            return null;
+
+        var normPath = NormalizePath(currentFullPath);
+        lock (_gate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Json FROM QueueItems WHERE CurrentFullPath = $path COLLATE NOCASE LIMIT 1";
+            cmd.Parameters.AddWithValue("$path", normPath);
+            var json = cmd.ExecuteScalar() as string;
+            return json is null ? null : JsonSerializer.Deserialize<QueueItem>(json, JsonOptions);
+        }
+    }
+
     public void SaveQueueItem(QueueItem item)
     {
         item.UpdatedAt = DateTimeOffset.UtcNow;

@@ -951,7 +951,14 @@ public sealed class CoreEdgeCaseTests : IDisposable
         var novelFile = Path.Combine(root, "beekeeping_notes.txt");
         File.WriteAllText(novelFile, "Beekeeping apiary hive inspection notes and honeycombs.");
 
-        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().Count == 3));
+        Assert.True(await WaitUntilAsync(() =>
+        {
+            var q = orch.GetQueueItems();
+            return q.Count == 3 &&
+                   q.All(i => i.Status != QueueItemStatus.Analyzing) &&
+                   q.Any(i => i.OriginalFileName == "electric_note.txt" &&
+                              i.StatusMessage.Contains("auto-file threshold", StringComparison.OrdinalIgnoreCase));
+        }));
 
         // None should have been auto-filed or moved
         Assert.Empty(orch.GetHistoryEntries());
@@ -1158,5 +1165,330 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.Empty(orch.GetQueueItems());
         Assert.Single(orch.GetHistoryEntries());
         Assert.True(File.Exists(expectedDest));
+    }
+
+    [Fact]
+    public async Task BatchScan_StreamsProgressiveQueueChangedEvents_BeforeBatchCompletes()
+    {
+        var dbPath = Path.Combine(_tempRoot, "progressive_refresh.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new ControlledAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-progressive");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "ProgressiveRoot")).FullName;
+        var mathDir = Directory.CreateDirectory(Path.Combine(root, "Mathematics")).FullName;
+        File.WriteAllText(Path.Combine(mathDir, "existing_algebra.pdf"), "stored");
+
+        File.WriteAllText(Path.Combine(root, "book_1.txt"), "First mathematics book");
+        File.WriteAllText(Path.Combine(root, "book_2.txt"), "Second uncertain book");
+        File.WriteAllText(Path.Combine(root, "book_3.txt"), "Third mathematics book");
+
+        aiClient.SetResponse("book_1.txt", new AiAnalysisResponse
+        {
+            Understanding = "Algebra reference",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Mathematics", Score = 0.92, Reason = "Clear algebra match" }
+            },
+            Filenames = new List<AiFilenameResult>
+            {
+                new() { SuggestedName = "Book 1 Clean.txt", Score = 0.90, Reason = "Clean title" }
+            }
+        });
+        aiClient.SetResponse("book_2.txt", new AiAnalysisResponse
+        {
+            Understanding = "Ambiguous reference",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Mathematics", Score = 0.50, Reason = "Weak match" }
+            }
+        });
+        aiClient.SetResponse("book_3.txt", new AiAnalysisResponse
+        {
+            Understanding = "Geometry reference",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Mathematics", Score = 0.89, Reason = "Clear geometry match" }
+            }
+        });
+
+        int queueChangedEvents = 0;
+        var progressEvents = new List<AnalysisProgressEventArgs>();
+        orch.QueueChanged += (_, _) => Interlocked.Increment(ref queueChangedEvents);
+        orch.AnalysisProgressChanged += (_, e) =>
+        {
+            lock (progressEvents) progressEvents.Add(e);
+        };
+
+        var profile = orch.GetActiveProfile();
+        var scanTask = orch.OpenOneTimeFolderScanAsync(root, profile, DepthMode.RootOnly, 0);
+
+        // Wait until book_1.txt enters AnalyzeAsync while book_2 and book_3 are still waiting
+        await aiClient.WaitUntilStartedAsync("book_1.txt");
+
+        var initialSnapshot = orch.GetQueueItems();
+        Assert.Equal(3, initialSnapshot.Count);
+        Assert.All(initialSnapshot, i => Assert.Equal(QueueItemStatus.Analyzing, i.Status));
+        Assert.True(QueueOrchestrator.IsActivelyAnalyzing(initialSnapshot.Single(i => i.OriginalFileName == "book_1.txt")));
+        Assert.False(QueueOrchestrator.IsActivelyAnalyzing(initialSnapshot.Single(i => i.OriginalFileName == "book_2.txt")));
+        Assert.True(Volatile.Read(ref queueChangedEvents) >= 2); // Initial batch stage + active start of book_1
+
+        // Complete ONLY book_1.txt -> UI must receive QueueChanged immediately while scanTask is still running!
+        int beforeBook1Finish = Volatile.Read(ref queueChangedEvents);
+        aiClient.Release("book_1.txt");
+        await aiClient.WaitUntilStartedAsync("book_2.txt");
+
+        Assert.False(scanTask.IsCompleted);
+        Assert.True(Volatile.Read(ref queueChangedEvents) > beforeBook1Finish);
+
+        var midSnapshot = orch.GetQueueItems();
+        var book1Mid = midSnapshot.Single(i => i.OriginalFileName == "book_1.txt");
+        var book2Mid = midSnapshot.Single(i => i.OriginalFileName == "book_2.txt");
+        var book3Mid = midSnapshot.Single(i => i.OriginalFileName == "book_3.txt");
+        Assert.Equal(QueueItemStatus.Ready, book1Mid.Status);
+        Assert.Equal("Book 1 Clean.txt", book1Mid.PlannedFileName);
+        Assert.Equal("Algebra reference", book1Mid.FileUnderstandingSummary);
+        Assert.Equal(QueueItemStatus.Analyzing, book2Mid.Status);
+        Assert.True(QueueOrchestrator.IsActivelyAnalyzing(book2Mid));
+        Assert.Equal(QueueItemStatus.Analyzing, book3Mid.Status);
+
+        // Release remaining files and verify completion
+        aiClient.Release("book_2.txt");
+        await aiClient.WaitUntilStartedAsync("book_3.txt");
+        Assert.Equal(QueueItemStatus.NeedsDecision, orch.GetQueueItems().Single(i => i.OriginalFileName == "book_2.txt").Status);
+
+        aiClient.Release("book_3.txt");
+        var completed = await scanTask;
+        Assert.Equal(3, completed.Count);
+        Assert.All(orch.GetQueueItems(), i => Assert.NotEqual(QueueItemStatus.Analyzing, i.Status));
+        lock (progressEvents)
+        {
+            Assert.Contains(progressEvents, p => p.CurrentIndex == 1 && p.TotalCount == 3 && !p.IsCompleted);
+            Assert.Contains(progressEvents, p => p.CurrentIndex == 3 && p.TotalCount == 3 && p.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task InFlightAnalysis_PreservesConcurrentUserChoices_AndCancelsRemovedItems()
+    {
+        var dbPath = Path.Combine(_tempRoot, "inflight_race.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new ControlledAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-race");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "RaceRoot")).FullName;
+        var aiDest = Directory.CreateDirectory(Path.Combine(root, "AiFolder")).FullName;
+        var manualDest = Directory.CreateDirectory(Path.Combine(root, "ManualFolder")).FullName;
+        File.WriteAllText(Path.Combine(aiDest, "seed.txt"), "stored");
+        File.WriteAllText(Path.Combine(manualDest, "seed.txt"), "stored");
+
+        File.WriteAllText(Path.Combine(root, "f1_edit_inflight.txt"), "content 1");
+        File.WriteAllText(Path.Combine(root, "f2_remove_queued.txt"), "content 2");
+        File.WriteAllText(Path.Combine(root, "f3_remove_inflight.txt"), "content 3");
+
+        aiClient.SetResponse("f1_edit_inflight.txt", new AiAnalysisResponse
+        {
+            Understanding = "AI finished after user decision",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "AiFolder", Score = 0.95, Reason = "AI preferred folder" }
+            },
+            Filenames = new List<AiFilenameResult>
+            {
+                new() { SuggestedName = "AI Suggested.txt", Score = 0.92, Reason = "AI name" }
+            }
+        });
+
+        var scanTask = orch.OpenOneTimeFolderScanAsync(root, orch.GetActiveProfile(), DepthMode.RootOnly, 0);
+        await aiClient.WaitUntilStartedAsync("f1_edit_inflight.txt");
+
+        var initial = orch.GetQueueItems();
+        var item1 = initial.Single(i => i.OriginalFileName == "f1_edit_inflight.txt");
+        var item2 = initial.Single(i => i.OriginalFileName == "f2_remove_queued.txt");
+        var item3 = initial.Single(i => i.OriginalFileName == "f3_remove_inflight.txt");
+
+        // 1. User makes manual destination + custom filename decisions on item1 WHILE its AI call is in flight
+        orch.SelectDestinationCandidate(item1.Id, manualDest);
+        orch.SetPlannedFilename(item1.Id, "User Custom Name.txt");
+
+        // 2. User removes item2 while it is queued (before AI ever starts on it)
+        orch.RemoveQueueItem(item2.Id);
+
+        // Complete item1 -> item2 should be skipped completely, and item3 should start next
+        aiClient.Release("f1_edit_inflight.txt");
+        await aiClient.WaitUntilStartedAsync("f3_remove_inflight.txt");
+        Assert.False(aiClient.WasStarted("f2_remove_queued.txt"));
+
+        // Verify item1 kept user's manual destination and custom filename while still receiving AI understanding/candidates
+        var reloaded1 = orch.GetQueueItem(item1.Id)!;
+        Assert.Equal(QueueItemStatus.Ready, reloaded1.Status);
+        Assert.True(reloaded1.IsManualDestinationSelection);
+        Assert.Equal(manualDest, reloaded1.PlannedDestinationFolder);
+        Assert.Equal("User Custom Name.txt", reloaded1.PlannedFileName);
+        Assert.Equal("AI finished after user decision", reloaded1.FileUnderstandingSummary);
+
+        // 3. User removes item3 WHILE item3's AI HTTP call is actively in flight -> token cancels and item3 stays deleted
+        orch.RemoveQueueItem(item3.Id);
+        Assert.True(await WaitUntilAsync(() => aiClient.WasCancelled("f3_remove_inflight.txt")));
+
+        await scanTask;
+        var remaining = orch.GetQueueItems();
+        Assert.Single(remaining);
+        Assert.Equal(item1.Id, remaining[0].Id);
+    }
+
+    [Fact]
+    public async Task MalformedAiFields_AndInterruptedAnalyzingItems_RecoverWithoutStuckQueueState()
+    {
+        var dbPath = Path.Combine(_tempRoot, "recover_analyzing.db");
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "RecoverRoot")).FullName;
+        var validDir = Directory.CreateDirectory(Path.Combine(root, "Roofing")).FullName;
+        File.WriteAllText(Path.Combine(validDir, "Acme Roofing shingle estimate.pdf"), "stored");
+
+        var weirdFile = Path.Combine(root, "weird_ai.txt");
+        var interruptedFile = Path.Combine(root, "interrupted_roofing_invoice.txt");
+        File.WriteAllText(weirdFile, "Math notes");
+        File.WriteAllText(interruptedFile, "Invoice from Acme Roofing for roof shingle repair and flashing.");
+
+        // 1. Test null lists + illegal Windows colon in AI destination path
+        using (var db1 = new AutofilerDatabase(dbPath))
+        {
+            var malformedClient = new DelegateAiClient((_, _) => Task.FromResult(new AiAnalysisResponse
+            {
+                Understanding = null!,
+                Destinations = new List<AiDestinationResult>
+                {
+                    new() { RelativePath = "Math: Illegal|Path", Score = 0.85, IsProposedNewFolder = false }
+                },
+                Filenames = null!
+            }));
+            using var orch1 = new QueueOrchestrator(db1, malformedClient);
+            orch1.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-malformed");
+
+            var analyzed = await orch1.QueueExplicitFilesAsync(new[] { weirdFile });
+            Assert.Single(analyzed);
+            Assert.NotEqual(QueueItemStatus.Analyzing, analyzed[0].Status);
+            Assert.NotEmpty(analyzed[0].DestinationCandidates);
+
+            // Persist a second item left in Analyzing status (simulating app exit mid-analysis)
+            db1.SaveQueueItem(new QueueItem
+            {
+                RootPath = root,
+                ProfileId = orch1.GetActiveProfile().Id,
+                CurrentFolderPath = root,
+                CurrentFullPath = interruptedFile,
+                OriginalFileName = "interrupted_roofing_invoice.txt",
+                PlannedFileName = "interrupted_roofing_invoice.txt",
+                Status = QueueItemStatus.Analyzing,
+                StatusMessage = "Analyzing..."
+            });
+            orch1.Credentials.SetApiKey(AiProviderType.OpenAI, null); // Use local engine on restart
+        }
+
+        // 2. Simulate restart and verify ResumeIncompleteQueueItemsAsync resolves the stuck Analyzing item
+        using (var db2 = new AutofilerDatabase(dbPath))
+        using (var orch2 = new QueueOrchestrator(db2))
+        {
+            Assert.Contains(orch2.GetQueueItems(), q => q.OriginalFileName == "interrupted_roofing_invoice.txt" && q.Status == QueueItemStatus.Analyzing);
+
+            var resumed = await orch2.ResumeIncompleteQueueItemsAsync();
+            Assert.Single(resumed);
+            var resolved = orch2.GetQueueItems().Single(q => q.OriginalFileName == "interrupted_roofing_invoice.txt");
+            Assert.Equal(QueueItemStatus.Ready, resolved.Status);
+            Assert.Equal(validDir, resolved.PlannedDestinationFolder);
+        }
+    }
+
+    private sealed class DelegateAiClient : IAiProviderClient
+    {
+        private readonly Func<FileEvidence, CancellationToken, Task<AiAnalysisResponse>> _handler;
+
+        public DelegateAiClient(Func<FileEvidence, CancellationToken, Task<AiAnalysisResponse>> handler)
+            => _handler = handler;
+
+        public Task<AiAnalysisResponse> AnalyzeAsync(
+            AiProviderType provider,
+            string apiKey,
+            string model,
+            FilingProfile profile,
+            FileEvidence evidence,
+            string rootPath,
+            List<DestinationFolderSnapshot> candidateFolders,
+            CancellationToken ct = default) => _handler(evidence, ct);
+
+        public Task<List<string>> ListModelsAsync(AiProviderType provider, string? apiKey, CancellationToken ct = default)
+            => Task.FromResult(new List<string>());
+    }
+
+    private sealed class ControlledAiClient : IAiProviderClient
+    {
+        private readonly Dictionary<string, TaskCompletionSource> _started = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, TaskCompletionSource> _release = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AiAnalysisResponse> _responses = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _cancelled = new(StringComparer.OrdinalIgnoreCase);
+        private readonly object _sync = new();
+
+        public void SetResponse(string fileName, AiAnalysisResponse response)
+        {
+            lock (_sync) _responses[fileName] = response;
+        }
+
+        private (TaskCompletionSource Started, TaskCompletionSource Release) GetGates(string fileName)
+        {
+            lock (_sync)
+            {
+                if (!_started.TryGetValue(fileName, out var s))
+                {
+                    s = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _started[fileName] = s;
+                }
+                if (!_release.TryGetValue(fileName, out var r))
+                {
+                    r = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _release[fileName] = r;
+                }
+                return (s, r);
+            }
+        }
+
+        public Task WaitUntilStartedAsync(string fileName) => GetGates(fileName).Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        public void Release(string fileName) => GetGates(fileName).Release.TrySetResult();
+        public bool WasStarted(string fileName) { lock (_sync) return _started.TryGetValue(fileName, out var s) && s.Task.IsCompleted; }
+        public bool WasCancelled(string fileName) { lock (_sync) return _cancelled.Contains(fileName); }
+
+        public async Task<AiAnalysisResponse> AnalyzeAsync(
+            AiProviderType provider,
+            string apiKey,
+            string model,
+            FilingProfile profile,
+            FileEvidence evidence,
+            string rootPath,
+            List<DestinationFolderSnapshot> candidateFolders,
+            CancellationToken ct = default)
+        {
+            var (started, release) = GetGates(evidence.FileName);
+            started.TrySetResult();
+            try
+            {
+                await release.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_sync) _cancelled.Add(evidence.FileName);
+                throw;
+            }
+
+            lock (_sync)
+            {
+                if (_responses.TryGetValue(evidence.FileName, out var resp))
+                    return resp;
+            }
+            return new AiAnalysisResponse { Understanding = "Default controlled response" };
+        }
+
+        public Task<List<string>> ListModelsAsync(AiProviderType provider, string? apiKey, CancellationToken ct = default)
+            => Task.FromResult(new List<string>());
     }
 }

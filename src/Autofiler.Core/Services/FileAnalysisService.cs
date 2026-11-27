@@ -39,154 +39,210 @@ public sealed class FileAnalysisService
         var previousProposedSelected = preserveManualDestination && item.IsManualDestinationSelection && item.IsProposedNewFolderSelected;
 
         item.Status = QueueItemStatus.Analyzing;
+        item.StatusMessage = "Analyzing...";
         item.AnalysisError = null;
 
-        var evidence = _extractor.Extract(item.CurrentFullPath, profile.AnalyzeFileContents);
-        item.AvailableEvidenceSummary = evidence.BuildAvailableEvidenceSummary(
-            profile.UseFilenamesInRanking,
-            profile.UseMetadataInRanking,
-            profile.AnalyzeFileContents);
-
-        if (!File.Exists(item.CurrentFullPath))
-        {
-            item.AnalysisError = QueueItem.MissingFileErrorMessage;
-            item.Status = QueueItemStatus.Error;
-            item.StatusMessage = item.AnalysisError;
-            return;
-        }
-
-        var candidateFolders = _scanner.DiscoverDestinationFolders(item.RootPath, profile);
-
-        AiAnalysisResponse response;
         try
         {
-            var apiKey = _credentials.GetApiKey(profile.AiProvider);
-            if (!string.IsNullOrWhiteSpace(apiKey))
+            ct.ThrowIfCancellationRequested();
+
+            var evidence = _extractor.Extract(item.CurrentFullPath, profile.AnalyzeFileContents);
+            item.AvailableEvidenceSummary = evidence.BuildAvailableEvidenceSummary(
+                profile.UseFilenamesInRanking,
+                profile.UseMetadataInRanking,
+                profile.AnalyzeFileContents);
+
+            if (!File.Exists(item.CurrentFullPath))
             {
-                response = await _aiClient.AnalyzeAsync(
-                    profile.AiProvider,
-                    apiKey,
-                    profile.AiModel,
-                    profile,
-                    evidence,
-                    item.RootPath,
-                    candidateFolders,
-                    ct);
+                item.AnalysisError = QueueItem.MissingFileErrorMessage;
+                item.Status = QueueItemStatus.Error;
+                item.StatusMessage = item.AnalysisError;
+                return;
+            }
+
+            var candidateFolders = _scanner.DiscoverDestinationFolders(item.RootPath, profile);
+
+            AiAnalysisResponse response;
+            try
+            {
+                var apiKey = _credentials.GetApiKey(profile.AiProvider);
+                if (!string.IsNullOrWhiteSpace(apiKey))
+                {
+                    response = await _aiClient.AnalyzeAsync(
+                        profile.AiProvider,
+                        apiKey,
+                        profile.AiModel,
+                        profile,
+                        evidence,
+                        item.RootPath,
+                        candidateFolders,
+                        ct);
+                }
+                else
+                {
+                    response = _localEngine.Analyze(profile, evidence, item.RootPath, candidateFolders);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (TaskCanceledException)
+            {
+                item.AnalysisError = $"Analysis timed out ({profile.AiProvider}/{profile.AiModel}). Choose a destination manually or retry.";
+                FinalizeFailedAnalysisStatus(item, preserveManualDestination);
+                return;
+            }
+            catch (Exception ex)
+            {
+                item.AnalysisError = $"Analysis failed ({profile.AiProvider}/{profile.AiModel}): {ex.Message}";
+                FinalizeFailedAnalysisStatus(item, preserveManualDestination);
+                return;
+            }
+
+            var understanding = response?.Understanding ?? string.Empty;
+            var destinations = response?.Destinations ?? new List<AiDestinationResult>();
+            var filenames = response?.Filenames ?? new List<AiFilenameResult>();
+
+            // If content extraction failed, note it in understanding while still presenting any filename/metadata ranking
+            item.FileUnderstandingSummary = string.IsNullOrWhiteSpace(evidence.ContentReadError)
+                ? understanding
+                : $"{understanding} (Note: {evidence.ContentReadError})";
+
+            // Map destination candidates
+            var normRoot = AutofilerDatabase.NormalizePath(item.RootPath);
+            var mappedDestinations = new List<DestinationCandidate>();
+
+            foreach (var d in destinations)
+            {
+                if (d is null || string.IsNullOrWhiteSpace(d.RelativePath))
+                    continue;
+
+                string rel;
+                string fullPath;
+                try
+                {
+                    rel = d.IsProposedNewFolder
+                        ? FilenameSanitizer.SanitizeProposedRelativeFolder(d.RelativePath)
+                        : d.RelativePath.Replace('/', '\\').Trim('\\');
+
+                    if (string.IsNullOrWhiteSpace(rel))
+                        continue;
+
+                    fullPath = Path.IsPathRooted(rel)
+                        ? AutofilerDatabase.NormalizePath(rel)
+                        : AutofilerDatabase.NormalizePath(Path.Combine(normRoot, rel));
+                }
+                catch
+                {
+                    // Fall back to sanitized relative path if provider emitted illegal Windows path characters
+                    try
+                    {
+                        rel = FilenameSanitizer.SanitizeProposedRelativeFolder(d.RelativePath);
+                        fullPath = AutofilerDatabase.NormalizePath(Path.Combine(normRoot, rel));
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+                }
+
+                bool exists = Directory.Exists(fullPath);
+                bool isProposedNew = d.IsProposedNewFolder && !exists;
+
+                if (isProposedNew && !profile.AllowNewFolderSuggestions)
+                    continue;
+
+                mappedDestinations.Add(new DestinationCandidate
+                {
+                    FolderPath = fullPath,
+                    RelativePath = rel,
+                    Score = Math.Clamp(d.Score, 0.0, 1.0),
+                    Reason = string.IsNullOrWhiteSpace(d.Reason) ? "Ranked by profile rules." : d.Reason,
+                    IsProposedNewFolder = isProposedNew
+                });
+            }
+
+            item.DestinationCandidates = mappedDestinations
+                .OrderByDescending(c => c.Score)
+                .ToList();
+
+            // Map filename candidates
+            if (profile.SuggestFilenames)
+            {
+                var mappedNames = filenames
+                    .Where(f => f is not null && !string.IsNullOrWhiteSpace(f.SuggestedName))
+                    .Select(f => new FilenameCandidate
+                    {
+                        SuggestedName = FilenameSanitizer.SanitizeSuggestedFileName(f.SuggestedName, item.OriginalFileName),
+                        Score = Math.Clamp(f.Score, 0.0, 1.0),
+                        Reason = string.IsNullOrWhiteSpace(f.Reason) ? "Suggested filename." : f.Reason
+                    })
+                    .DistinctBy(f => f.SuggestedName, StringComparer.OrdinalIgnoreCase)
+                    .OrderByDescending(f => f.Score)
+                    .ToList();
+
+                item.FilenameCandidates = mappedNames;
+                if (!preserveManualDestination || string.IsNullOrWhiteSpace(item.PlannedFileName))
+                {
+                    item.PlannedFileName = mappedNames.Count > 0
+                        ? mappedNames[0].SuggestedName
+                        : item.OriginalFileName;
+                }
             }
             else
             {
-                response = _localEngine.Analyze(profile, evidence, item.RootPath, candidateFolders);
+                item.FilenameCandidates = new List<FilenameCandidate>();
+                item.PlannedFileName = item.OriginalFileName;
             }
+
+            // Settle destination choice
+            if (preserveManualDestination && (previousManualDest is not null || previousKeepInPlace))
+            {
+                // Preserve user's manual destination choice even if its rank changed!
+                item.IsKeepInPlace = previousKeepInPlace;
+                item.PlannedDestinationFolder = previousManualDest;
+                item.IsManualDestinationSelection = previousManualDest is not null;
+                item.IsProposedNewFolderSelected = previousProposedSelected;
+                item.IsProposedNewFolderAccepted = previousAcceptedNewFolder;
+            }
+            else
+            {
+                item.IsKeepInPlace = false;
+                item.IsManualDestinationSelection = false;
+                item.IsProposedNewFolderSelected = false;
+                item.IsProposedNewFolderAccepted = false;
+                item.PlannedDestinationFolder = null;
+
+                ApplyAutomaticDestinationPreselection(item, profile);
+            }
+
+            item.Status = QueueItemStatus.NeedsDecision; // RecalculateStatus will set Ready/NeedsDecision/Deferred
+            item.RecalculateStatus();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             item.AnalysisError = $"Analysis failed ({profile.AiProvider}/{profile.AiModel}): {ex.Message}";
-            if (!preserveManualDestination || (!item.IsManualDestinationSelection && !item.IsKeepInPlace))
-            {
-                item.Status = QueueItemStatus.Error;
-                item.StatusMessage = "Analysis failed — choose destination manually or retry";
-            }
-            else
-            {
-                item.RecalculateStatus();
-            }
-            return;
+            FinalizeFailedAnalysisStatus(item, preserveManualDestination);
         }
+    }
 
-        // If content extraction failed, note it in understanding while still presenting any filename/metadata ranking
-        item.FileUnderstandingSummary = string.IsNullOrWhiteSpace(evidence.ContentReadError)
-            ? response.Understanding
-            : $"{response.Understanding} (Note: {evidence.ContentReadError})";
-
-        // Map destination candidates
-        var normRoot = AutofilerDatabase.NormalizePath(item.RootPath);
-        var mappedDestinations = new List<DestinationCandidate>();
-
-        foreach (var d in response.Destinations)
+    private static void FinalizeFailedAnalysisStatus(QueueItem item, bool preserveManualDestination)
+    {
+        if (!preserveManualDestination || (!item.IsManualDestinationSelection && !item.IsKeepInPlace))
         {
-            if (string.IsNullOrWhiteSpace(d.RelativePath))
-                continue;
-
-            var rel = d.IsProposedNewFolder
-                ? FilenameSanitizer.SanitizeProposedRelativeFolder(d.RelativePath)
-                : d.RelativePath.Replace('/', '\\').Trim('\\');
-
-            var fullPath = Path.IsPathRooted(rel)
-                ? AutofilerDatabase.NormalizePath(rel)
-                : AutofilerDatabase.NormalizePath(Path.Combine(normRoot, rel));
-
-            bool exists = Directory.Exists(fullPath);
-            bool isProposedNew = d.IsProposedNewFolder && !exists;
-
-            if (isProposedNew && !profile.AllowNewFolderSuggestions)
-                continue;
-
-            mappedDestinations.Add(new DestinationCandidate
-            {
-                FolderPath = fullPath,
-                RelativePath = rel,
-                Score = Math.Clamp(d.Score, 0.0, 1.0),
-                Reason = string.IsNullOrWhiteSpace(d.Reason) ? "Ranked by profile rules." : d.Reason,
-                IsProposedNewFolder = isProposedNew
-            });
-        }
-
-        item.DestinationCandidates = mappedDestinations
-            .OrderByDescending(c => c.Score)
-            .ToList();
-
-        // Map filename candidates
-        if (profile.SuggestFilenames)
-        {
-            var mappedNames = response.Filenames
-                .Where(f => !string.IsNullOrWhiteSpace(f.SuggestedName))
-                .Select(f => new FilenameCandidate
-                {
-                    SuggestedName = FilenameSanitizer.SanitizeSuggestedFileName(f.SuggestedName, item.OriginalFileName),
-                    Score = Math.Clamp(f.Score, 0.0, 1.0),
-                    Reason = string.IsNullOrWhiteSpace(f.Reason) ? "Suggested filename." : f.Reason
-                })
-                .DistinctBy(f => f.SuggestedName, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(f => f.Score)
-                .ToList();
-
-            item.FilenameCandidates = mappedNames;
-            if (!preserveManualDestination || string.IsNullOrWhiteSpace(item.PlannedFileName))
-            {
-                item.PlannedFileName = mappedNames.Count > 0
-                    ? mappedNames[0].SuggestedName
-                    : item.OriginalFileName;
-            }
+            item.Status = QueueItemStatus.Error;
+            item.StatusMessage = "Analysis failed — choose destination manually or retry";
         }
         else
         {
-            item.FilenameCandidates = new List<FilenameCandidate>();
-            item.PlannedFileName = item.OriginalFileName;
+            item.Status = QueueItemStatus.NeedsDecision;
+            item.RecalculateStatus();
         }
-
-        // Settle destination choice
-        if (preserveManualDestination && (previousManualDest is not null || previousKeepInPlace))
-        {
-            // Preserve user's manual destination choice even if its rank changed!
-            item.IsKeepInPlace = previousKeepInPlace;
-            item.PlannedDestinationFolder = previousManualDest;
-            item.IsManualDestinationSelection = previousManualDest is not null;
-            item.IsProposedNewFolderSelected = previousProposedSelected;
-            item.IsProposedNewFolderAccepted = previousAcceptedNewFolder;
-        }
-        else
-        {
-            item.IsKeepInPlace = false;
-            item.IsManualDestinationSelection = false;
-            item.IsProposedNewFolderSelected = false;
-            item.IsProposedNewFolderAccepted = false;
-            item.PlannedDestinationFolder = null;
-
-            ApplyAutomaticDestinationPreselection(item, profile);
-        }
-
-        item.Status = QueueItemStatus.NeedsDecision; // RecalculateStatus will set Ready/NeedsDecision/Deferred
-        item.RecalculateStatus();
     }
 
     private static void ApplyAutomaticDestinationPreselection(QueueItem item, FilingProfile profile)

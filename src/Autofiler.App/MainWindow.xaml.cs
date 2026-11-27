@@ -1,11 +1,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Autofiler.App.Dialogs;
 using Autofiler.Core.Models;
 using Autofiler.Core.Services;
@@ -41,6 +43,8 @@ public partial class MainWindow : Window
     private bool _isUpdatingModelCombo;
     private bool _isFilteringByTyping;
     private CancellationTokenSource? _modelLoadCts;
+    private int _queueRefreshPending;
+    private bool _deferredRefreshOnMenuClose;
 
     public MainWindow(QueueOrchestrator orchestrator, Action requestExit)
     {
@@ -50,15 +54,32 @@ public partial class MainWindow : Window
 
         RestoreWindowLayout();
 
-        _orchestrator.QueueChanged += (_, _) => Dispatcher.Invoke(RefreshQueue);
-        _orchestrator.HistoryChanged += (_, _) => Dispatcher.Invoke(RefreshHistory);
-        _orchestrator.MonitoredFoldersChanged += (_, _) => Dispatcher.Invoke(RefreshMonitoredFolders);
-        _orchestrator.MonitoredItemAutoFiled += (_, e) => Dispatcher.Invoke(() =>
+        QueueContextMenu.Closed += (_, _) =>
+        {
+            if (_deferredRefreshOnMenuClose)
+            {
+                _deferredRefreshOnMenuClose = false;
+                RefreshQueue();
+            }
+        };
+
+        _orchestrator.QueueChanged += (_, _) => ScheduleRefreshQueue();
+        _orchestrator.HistoryChanged += (_, _) => RunOnUi(RefreshHistory);
+        _orchestrator.MonitoredFoldersChanged += (_, _) => RunOnUi(RefreshMonitoredFolders);
+        _orchestrator.MonitoredItemAutoFiled += (_, e) => RunOnUi(() =>
         {
             var fileName = Path.GetFileName(e.Outcome.DestinationPath ?? e.Outcome.SourcePath);
             var destDir = Path.GetDirectoryName(e.Outcome.DestinationPath ?? string.Empty);
             var destLeaf = string.IsNullOrWhiteSpace(destDir) ? string.Empty : Path.GetFileName(destDir);
             SetStatus($"Auto-filed \"{fileName}\" -> {(string.IsNullOrWhiteSpace(destLeaf) ? destDir : destLeaf)} ({e.ConfidencePercent}%).");
+        });
+        _orchestrator.AnalysisProgressChanged += (_, e) => RunOnUi(() =>
+        {
+            if (!e.IsCompleted)
+            {
+                var counter = e.TotalCount > 1 ? $" ({e.CurrentIndex}/{e.TotalCount})" : string.Empty;
+                SetStatus($"Analyzing{counter}: {e.FileName}...");
+            }
         });
 
         Loaded += (_, _) =>
@@ -70,6 +91,49 @@ public partial class MainWindow : Window
             }
             RefreshAll();
         };
+    }
+
+    private void RunOnUi(Action action)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        if (Dispatcher.CheckAccess())
+            action();
+        else
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, action);
+    }
+
+    private void ScheduleRefreshQueue()
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+            return;
+
+        if (Dispatcher.CheckAccess())
+        {
+            Interlocked.Exchange(ref _queueRefreshPending, 0);
+            _deferredRefreshOnMenuClose = false;
+            RefreshQueue();
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _queueRefreshPending, 1) == 0)
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.DataBind, () =>
+            {
+                Interlocked.Exchange(ref _queueRefreshPending, 0);
+                if (!IsLoaded)
+                    return;
+
+                if (QueueContextMenu.IsOpen)
+                {
+                    _deferredRefreshOnMenuClose = true;
+                    return;
+                }
+
+                RefreshQueue();
+            });
+        }
     }
 
     public void SelectQueueTab()
@@ -467,9 +531,13 @@ public partial class MainWindow : Window
         var filtered = ApplyQueueFilters(items);
         var rows = filtered.Select(i => new QueueRowVm(i)).ToList();
 
+        var gridScrollViewer = FindVisualChild<ScrollViewer>(QueueGrid);
+        double savedVerticalOffset = gridScrollViewer?.VerticalOffset ?? 0;
+
         _suppressEvents = true;
         QueueGrid.ItemsSource = rows;
 
+        int analyzingCount = items.Count(i => i.Status == QueueItemStatus.Analyzing);
         int readyCount = items.Count(i => i.IsReadyToFile);
         int needsDecision = items.Count(i => i.Status == QueueItemStatus.NeedsDecision);
         int deferred = items.Count(i => i.Status == QueueItemStatus.Deferred);
@@ -480,7 +548,9 @@ public partial class MainWindow : Window
         ClearQueueFilterBtn.Visibility = isFiltered ? Visibility.Visible : Visibility.Collapsed;
 
         var prefix = isFiltered ? $"Showing {rows.Count} of {items.Count}  •  " : string.Empty;
-        QueueCountsText.Text = $"{prefix}{items.Count} queued  •  {readyCount} ready  •  {needsDecision} need decision"
+        QueueCountsText.Text = $"{prefix}{items.Count} queued"
+            + (analyzingCount > 0 ? $"  •  {analyzingCount} analyzing" : string.Empty)
+            + $"  •  {readyCount} ready  •  {needsDecision} need decision"
             + (deferred > 0 ? $"  •  {deferred} deferred" : string.Empty)
             + (errors > 0 ? $"  •  {errors} {(errors == 1 ? "error" : "errors")}" : string.Empty);
 
@@ -523,6 +593,12 @@ public partial class MainWindow : Window
                 _selectedQueueItemId = null;
                 _selectedQueueItemIds.Clear();
             }
+        }
+
+        if (savedVerticalOffset > 0 && gridScrollViewer is not null)
+        {
+            QueueGrid.UpdateLayout();
+            gridScrollViewer.ScrollToVerticalOffset(savedVerticalOffset);
         }
         _suppressEvents = false;
 
@@ -605,6 +681,25 @@ public partial class MainWindow : Window
             current = current is Visual or System.Windows.Media.Media3D.Visual3D
                 ? VisualTreeHelper.GetParent(current)
                 : LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject? parent) where T : DependencyObject
+    {
+        if (parent is null)
+            return null;
+
+        int childCount = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < childCount; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match)
+                return match;
+
+            var nested = FindVisualChild<T>(child);
+            if (nested is not null)
+                return nested;
         }
         return null;
     }
@@ -1020,10 +1115,27 @@ public partial class MainWindow : Window
         InspCurrentFolder.Text = $"Current folder: {item.CurrentFolderPath}";
         InspOpenFileBtn.IsEnabled = fileExists;
         InspRevealBtn.IsEnabled = fileExists || folderExists;
-        InspUnderstanding.Text = string.IsNullOrWhiteSpace(item.FileUnderstandingSummary)
-            ? "No summary available."
-            : item.FileUnderstandingSummary;
-        InspAvailableEvidence.Text = $"Evidence used: {item.AvailableEvidenceSummary}";
+        if (item.Status == QueueItemStatus.Analyzing)
+        {
+            bool activelyAnalyzing = QueueOrchestrator.IsActivelyAnalyzing(item);
+            InspUnderstanding.Text = !string.IsNullOrWhiteSpace(item.FileUnderstandingSummary)
+                ? item.FileUnderstandingSummary
+                : (activelyAnalyzing
+                    ? "Analyzing file and ranking candidate destinations..."
+                    : "Queued for analysis — waiting for preceding files to finish...");
+            InspAvailableEvidence.Text = !string.IsNullOrWhiteSpace(item.AvailableEvidenceSummary)
+                ? $"Evidence used: {item.AvailableEvidenceSummary}"
+                : (activelyAnalyzing
+                    ? "Inspecting filename, metadata, and eligible content..."
+                    : "Status: Queued for analysis");
+        }
+        else
+        {
+            InspUnderstanding.Text = string.IsNullOrWhiteSpace(item.FileUnderstandingSummary)
+                ? "No summary available."
+                : item.FileUnderstandingSummary;
+            InspAvailableEvidence.Text = $"Evidence used: {item.AvailableEvidenceSummary}";
+        }
 
         if (!string.IsNullOrWhiteSpace(item.AnalysisError))
         {
@@ -1074,6 +1186,7 @@ public partial class MainWindow : Window
         var sb = new System.Text.StringBuilder(512);
         sb.Append(item.Id).Append('\u001f')
           .Append((int)item.Status).Append('\u001f')
+          .Append(item.StatusMessage).Append('\u001f')
           .Append(fileExists).Append('\u001f')
           .Append(folderExists).Append('\u001f')
           .Append(item.OriginalFileName).Append('\u001f')
@@ -1117,6 +1230,7 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() != true)
             return;
 
+        SelectQueueTab();
         SetStatus($"Scanning {dlg.SelectedFolderPath} ({dlg.ScanDepthMode.ToDisplayString(dlg.ScanDepthLevels)})...");
         try
         {
@@ -1126,7 +1240,6 @@ public partial class MainWindow : Window
                 dlg.ScanDepthMode,
                 dlg.ScanDepthLevels);
 
-            SelectQueueTab();
             SetStatus($"Queued {items.Count} file(s) from one-time scan of {dlg.SelectedFolderPath}.");
         }
         catch (Exception ex)
@@ -1144,6 +1257,9 @@ public partial class MainWindow : Window
 
         if (dlg.ShowDialog() != true)
             return;
+
+        if (dlg.ReviewExistingFiles)
+            SelectQueueTab();
 
         SetStatus($"Setting up monitored folder {dlg.SelectedFolderPath}...");
         try
@@ -1166,7 +1282,6 @@ public partial class MainWindow : Window
 
             if (dlg.ReviewExistingFiles)
             {
-                SelectQueueTab();
                 SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}). Queued {queued.Count} existing file(s) for review.");
             }
             else
@@ -1764,11 +1879,11 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() != true)
             return;
 
+        SelectQueueTab();
         SetStatus($"Running manual scan on {row.RootPath} ({dlg.ScanDepthMode.ToDisplayString(dlg.ScanDepthLevels)})...");
         var queued = await _orchestrator.RunManualScanOnMonitoredFolderAsync(
             row.Id, dlg.ScanDepthMode, dlg.ScanDepthLevels);
 
-        SelectQueueTab();
         SetStatus($"Manual scan queued {queued.Count} file(s). Monitoring depth remains {row.Folder.MonitoringDepthDisplay}.");
     }
 
@@ -1931,9 +2046,9 @@ public partial class MainWindow : Window
         if (selected.Count == 0) return;
 
         var active = _orchestrator.GetActiveProfile();
+        SelectQueueTab();
         SetStatus($"Reprocessing {selected.Count} history entry(ies) with profile \"{active.Name}\"...");
         var queued = await _orchestrator.ReprocessHistoryEntriesAsync(selected, active);
-        SelectQueueTab();
         SetStatus($"Brought {queued.Count} file(s) into the Filing Queue for fresh review. Files remain in place until you click File.");
     }
 
@@ -2958,7 +3073,7 @@ public partial class MainWindow : Window
             QueueItemStatus.NeedsDecision => Item.IsProposedNewFolderSelected ? "New Folder?" : "Needs Decision",
             QueueItemStatus.Deferred => "Deferred",
             QueueItemStatus.Error => "Error",
-            QueueItemStatus.Analyzing => "Analyzing...",
+            QueueItemStatus.Analyzing => QueueOrchestrator.IsActivelyAnalyzing(Item) ? "Analyzing..." : "Queued...",
             _ => Item.Status.ToString()
         };
 
@@ -2967,6 +3082,7 @@ public partial class MainWindow : Window
             QueueItemStatus.Ready => new SolidColorBrush(WpfColor.FromRgb(220, 252, 231)),
             QueueItemStatus.NeedsDecision => new SolidColorBrush(WpfColor.FromRgb(254, 243, 199)),
             QueueItemStatus.Error => new SolidColorBrush(WpfColor.FromRgb(254, 226, 226)),
+            QueueItemStatus.Analyzing when QueueOrchestrator.IsActivelyAnalyzing(Item) => new SolidColorBrush(WpfColor.FromRgb(219, 234, 254)),
             _ => new SolidColorBrush(WpfColor.FromRgb(241, 245, 249))
         };
 
@@ -2975,6 +3091,7 @@ public partial class MainWindow : Window
             QueueItemStatus.Ready => new SolidColorBrush(WpfColor.FromRgb(21, 128, 61)),
             QueueItemStatus.NeedsDecision => new SolidColorBrush(WpfColor.FromRgb(180, 83, 9)),
             QueueItemStatus.Error => new SolidColorBrush(WpfColor.FromRgb(185, 28, 28)),
+            QueueItemStatus.Analyzing when QueueOrchestrator.IsActivelyAnalyzing(Item) => new SolidColorBrush(WpfColor.FromRgb(29, 78, 216)),
             _ => new SolidColorBrush(WpfColor.FromRgb(71, 85, 105))
         };
 

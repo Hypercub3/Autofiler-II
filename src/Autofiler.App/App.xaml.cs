@@ -66,6 +66,9 @@ public partial class App : WpfApplication
             _mainWindow.Show();
         }
 
+        // Resume any items that remained in Analyzing state from a previous session
+        _ = _orchestrator.ResumeIncompleteQueueItemsAsync();
+
         if (organizePaths.Count > 0)
         {
             _ = QueueExplicitAndShowAsync(organizePaths);
@@ -80,12 +83,12 @@ public partial class App : WpfApplication
     private async Task QueueExplicitAndShowAsync(IReadOnlyList<string> paths)
     {
         if (_orchestrator is null) return;
-        await _orchestrator.QueueExplicitFilesAsync(paths);
         Dispatcher.Invoke(() =>
         {
             ShowAndActivateMainWindow();
             _mainWindow?.SelectQueueTab();
         });
+        await _orchestrator.QueueExplicitFilesAsync(paths);
     }
 
     private void ShowAndActivateMainWindow()
