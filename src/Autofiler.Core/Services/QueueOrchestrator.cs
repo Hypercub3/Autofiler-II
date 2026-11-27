@@ -70,6 +70,7 @@ public sealed class QueueOrchestrator : IDisposable
         _execution = new FilingExecutionService(db, selfMoves);
         _monitor = new FolderMonitorService(db, selfMoves);
         _monitor.FileArrived += OnMonitorFileArrived;
+        _monitor.FileRemoved += OnMonitorFileRemoved;
     }
 
     public bool TryGetCachedModels(AiProviderType provider, out List<string> models)
@@ -466,6 +467,9 @@ public sealed class QueueOrchestrator : IDisposable
 
     // --- Queue Decisions ---
 
+    private static bool ShouldPreserveMissingFileError(QueueItem item)
+        => item.HasMissingFileError && !File.Exists(item.CurrentFullPath);
+
     public QueueItem? SelectDestinationCandidate(string queueItemId, string candidateFolderPath)
     {
         var item = GetQueueItem(queueItemId);
@@ -478,7 +482,8 @@ public sealed class QueueOrchestrator : IDisposable
         item.IsKeepInPlace = false;
         item.PlannedDestinationFolder = normTarget;
         item.IsManualDestinationSelection = true;
-        item.AnalysisError = null;
+        if (!ShouldPreserveMissingFileError(item))
+            item.AnalysisError = null;
 
         if (cand is not null && cand.IsProposedNewFolder)
         {
@@ -522,7 +527,8 @@ public sealed class QueueOrchestrator : IDisposable
         item.IsManualDestinationSelection = true;
         item.IsProposedNewFolderSelected = true;
         item.IsProposedNewFolderAccepted = true;
-        item.AnalysisError = null;
+        if (!ShouldPreserveMissingFileError(item))
+            item.AnalysisError = null;
         item.RecalculateStatus();
 
         _db.SaveQueueItem(item);
@@ -541,7 +547,8 @@ public sealed class QueueOrchestrator : IDisposable
         item.IsProposedNewFolderAccepted = false;
         item.PlannedDestinationFolder = item.CurrentFolderPath;
         item.PlannedFileName = item.OriginalFileName;
-        item.AnalysisError = null;
+        if (!ShouldPreserveMissingFileError(item))
+            item.AnalysisError = null;
         item.RecalculateStatus();
 
         _db.SaveQueueItem(item);
@@ -615,6 +622,46 @@ public sealed class QueueOrchestrator : IDisposable
         return count;
     }
 
+    public int RemoveMissingQueueItems(IEnumerable<string>? onlyIds = null)
+    {
+        var items = _db.GetQueueItems();
+        if (onlyIds is not null)
+        {
+            var filter = new HashSet<string>(onlyIds);
+            items = items.Where(q => filter.Contains(q.Id)).ToList();
+        }
+
+        int removed = 0;
+        foreach (var item in items)
+        {
+            if (item.Status == QueueItemStatus.Analyzing)
+                continue;
+
+            if (!File.Exists(item.CurrentFullPath))
+            {
+                _db.DeleteQueueItem(item.Id);
+                removed++;
+            }
+        }
+
+        if (removed > 0)
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        return removed;
+    }
+
+    public int RemoveHistoryEntries(IEnumerable<string> historyEntryIds)
+    {
+        int count = 0;
+        foreach (var id in historyEntryIds)
+        {
+            _db.DeleteHistoryEntry(id);
+            count++;
+        }
+        if (count > 0)
+            HistoryChanged?.Invoke(this, EventArgs.Empty);
+        return count;
+    }
+
     public int SetCustomDestinationFolderBulk(IEnumerable<string> queueItemIds, string folderPath)
         => SetDestinationPathBulk(queueItemIds, folderPath);
 
@@ -640,7 +687,8 @@ public sealed class QueueOrchestrator : IDisposable
             item.IsKeepInPlace = false;
             item.PlannedDestinationFolder = normTarget;
             item.IsManualDestinationSelection = true;
-            item.AnalysisError = null;
+            if (!ShouldPreserveMissingFileError(item))
+                item.AnalysisError = null;
             item.IsProposedNewFolderSelected = cand is not null ? cand.IsProposedNewFolder : !Directory.Exists(normTarget);
             item.IsProposedNewFolderAccepted = true;
             item.RecalculateStatus();
@@ -656,6 +704,7 @@ public sealed class QueueOrchestrator : IDisposable
     {
         return !item.IsReadyToFile
             && !item.IsDeferred
+            && !item.HasMissingFileError
             && item.Status is not (QueueItemStatus.Analyzing or QueueItemStatus.Filed)
             && item.DestinationCandidates.Count > 0;
     }
@@ -677,7 +726,8 @@ public sealed class QueueOrchestrator : IDisposable
             item.IsKeepInPlace = false;
             item.PlannedDestinationFolder = normTarget;
             item.IsManualDestinationSelection = true;
-            item.AnalysisError = null;
+            if (!ShouldPreserveMissingFileError(item))
+                item.AnalysisError = null;
             item.IsProposedNewFolderSelected = top.IsProposedNewFolder || !Directory.Exists(normTarget);
             item.IsProposedNewFolderAccepted = true;
             item.RecalculateStatus();
@@ -692,7 +742,7 @@ public sealed class QueueOrchestrator : IDisposable
 
     public static bool HasPendingProposedNewFolder(QueueItem item)
     {
-        if (item.IsDeferred || item.Status is QueueItemStatus.Analyzing or QueueItemStatus.Filed)
+        if (item.IsDeferred || item.HasMissingFileError || item.Status is QueueItemStatus.Analyzing or QueueItemStatus.Filed)
             return false;
 
         if (item.IsProposedNewFolderSelected && !item.IsProposedNewFolderAccepted &&
@@ -728,7 +778,8 @@ public sealed class QueueOrchestrator : IDisposable
             item.IsManualDestinationSelection = true;
             item.IsProposedNewFolderSelected = true;
             item.IsProposedNewFolderAccepted = true;
-            item.AnalysisError = null;
+            if (!ShouldPreserveMissingFileError(item))
+                item.AnalysisError = null;
             item.RecalculateStatus();
             _db.SaveQueueItem(item);
             updated++;
@@ -752,7 +803,8 @@ public sealed class QueueOrchestrator : IDisposable
             item.IsProposedNewFolderAccepted = false;
             item.PlannedDestinationFolder = item.CurrentFolderPath;
             item.PlannedFileName = item.OriginalFileName;
-            item.AnalysisError = null;
+            if (!ShouldPreserveMissingFileError(item))
+                item.AnalysisError = null;
             item.RecalculateStatus();
             _db.SaveQueueItem(item);
         }
@@ -1154,6 +1206,9 @@ public sealed class QueueOrchestrator : IDisposable
             if (latestFolder is null || latestFolder.IsPaused)
                 return;
 
+            if (!File.Exists(e.FilePath))
+                return;
+
             var profile = _db.GetProfile(latestFolder.ProfileId) ?? GetActiveProfile();
             if (!profile.IsFileEligible(e.FilePath, latestFolder.RootPath))
                 return;
@@ -1167,6 +1222,14 @@ public sealed class QueueOrchestrator : IDisposable
                 monitoredFolderId: latestFolder.Id,
                 historyEntryId: null,
                 ct: CancellationToken.None);
+
+            // If the file disappeared before or during analysis, don't leave an orphaned missing-file entry
+            if (queuedItem is not null && !File.Exists(e.FilePath))
+            {
+                _db.DeleteQueueItem(queuedItem.Id);
+                QueueChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
 
             QueueChanged?.Invoke(this, EventArgs.Empty);
             if (queuedItem is not null)
@@ -1182,9 +1245,41 @@ public sealed class QueueOrchestrator : IDisposable
         }
     }
 
+    private async void OnMonitorFileRemoved(object? sender, FileRemovedEventArgs e)
+    {
+        await _arrivalLock.WaitAsync();
+        try
+        {
+            if (File.Exists(e.FilePath))
+                return;
+
+            var normPath = AutofilerDatabase.NormalizePath(e.FilePath);
+            var matches = _db.GetQueueItems()
+                .Where(q => string.Equals(AutofilerDatabase.NormalizePath(q.CurrentFullPath), normPath, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (matches.Count == 0)
+                return;
+
+            foreach (var item in matches)
+                _db.DeleteQueueItem(item.Id);
+
+            QueueChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch
+        {
+            // Keep monitor loop resilient
+        }
+        finally
+        {
+            _arrivalLock.Release();
+        }
+    }
+
     public void Dispose()
     {
         _monitor.FileArrived -= OnMonitorFileArrived;
+        _monitor.FileRemoved -= OnMonitorFileRemoved;
         _monitor.Dispose();
         _arrivalLock.Dispose();
     }

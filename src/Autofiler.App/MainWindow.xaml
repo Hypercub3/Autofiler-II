@@ -78,6 +78,9 @@
                                     Click="ToggleDeferBtn_Click" ToolTip="Toggle deferred state for selected items (D)" />
                             <Button Content="Remove" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
                                     Click="RemoveQueueItemBtn_Click" ToolTip="Remove selected items from queue without touching files on disk (Del)" />
+                            <Button x:Name="RemoveMissingBtn" Content="Remove Missing" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
+                                    Click="RemoveMissingQueueItemsBtn_Click" Visibility="Collapsed"
+                                    ToolTip="Remove all queue items whose files can no longer be found on disk" />
                             <Button x:Name="ClearQueueBtn" Content="Clear Queue" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
                                     Click="ClearQueueBtn_Click" ToolTip="Remove all items from the queue (files on disk remain untouched)" />
                         </WrapPanel>
@@ -165,6 +168,8 @@
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxRemove" Header="Remove from Queue (Del)"
                                               Click="RemoveQueueItemBtn_Click" />
+                                    <MenuItem x:Name="QueueCtxRemoveMissing" Header="Remove Missing Files"
+                                              Click="RemoveMissingQueueItemsBtn_Click" Visibility="Collapsed" />
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>
@@ -206,10 +211,10 @@
                                                  Foreground="{StaticResource TextSecondaryBrush}"
                                                  FontSize="12" Margin="0,0,0,8" />
                                         <WrapPanel Margin="0,0,0,10">
-                                            <Button Content="Open File" Style="{StaticResource SecondaryButtonStyle}"
+                                            <Button x:Name="InspOpenFileBtn" Content="Open File" Style="{StaticResource SecondaryButtonStyle}"
                                                     Padding="9,3" FontSize="12" Margin="0,0,6,4"
                                                     Click="OpenSelectedQueueFileBtn_Click" ToolTip="Open file with its default application (O)" />
-                                            <Button Content="Reveal in Explorer" Style="{StaticResource SecondaryButtonStyle}"
+                                            <Button x:Name="InspRevealBtn" Content="Reveal in Explorer" Style="{StaticResource SecondaryButtonStyle}"
                                                     Padding="9,3" FontSize="12" Margin="0,0,6,4"
                                                     Click="RevealSelectedQueueFileBtn_Click" ToolTip="Select this file in Windows File Explorer (E)" />
                                         </WrapPanel>
@@ -221,8 +226,13 @@
                                             <StackPanel>
                                                 <TextBox x:Name="InspErrorText" Style="{StaticResource SelectableTextStyle}"
                                                          Foreground="{StaticResource DangerBrush}" FontWeight="SemiBold" />
-                                                <Button Content="Retry Analysis" Style="{StaticResource SecondaryButtonStyle}"
-                                                        HorizontalAlignment="Left" Margin="0,6,0,0" Click="RetrySelectedAnalysisBtn_Click" />
+                                                <WrapPanel Margin="0,6,0,0">
+                                                    <Button x:Name="InspErrorRemoveBtn" Content="Remove from Queue" Style="{StaticResource SecondaryButtonStyle}"
+                                                            Margin="0,0,6,0" Click="RemoveSelectedInspectorItemBtn_Click"
+                                                            ToolTip="Forget this file and remove it from the Filing Queue without touching files on disk (Del)" />
+                                                    <Button Content="Retry Analysis" Style="{StaticResource SecondaryButtonStyle}"
+                                                            Click="RetrySelectedAnalysisBtn_Click" />
+                                                </WrapPanel>
                                             </StackPanel>
                                         </Border>
 
@@ -341,6 +351,9 @@
                                                         Margin="0,0,8,6" Click="ToggleDeferBtn_Click" ToolTip="Toggle deferred state (D)" />
                                                 <Button Content="Reprocess" Style="{StaticResource SecondaryButtonStyle}"
                                                         Margin="0,0,8,6" Click="RetrySelectedAnalysisBtn_Click" />
+                                                <Button Content="Remove from Queue" Style="{StaticResource SecondaryButtonStyle}"
+                                                        Margin="0,0,8,6" Click="RemoveSelectedInspectorItemBtn_Click"
+                                                        ToolTip="Remove this item from the Filing Queue without touching files on disk (Del)" />
                                             </WrapPanel>
                                         </Border>
                                     </StackPanel>
@@ -436,6 +449,8 @@
                                     Click="UndoHistoryBtn_Click" ToolTip="Undo the last move for one or multiple selected history entries" />
                             <Button x:Name="SelectHistoryBatchBtn" Content="Select Same Batch" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0"
                                     Click="SelectHistoryBatchBtn_Click" ToolTip="Select all history entries that were filed in the same batch" />
+                            <Button x:Name="RemoveHistoryBtn" Content="Remove from History" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0"
+                                    Click="RemoveHistoryBtn_Click" ToolTip="Forget selected history entries (files on disk are untouched) (Del)" />
                         </WrapPanel>
                     </DockPanel>
 
@@ -456,6 +471,8 @@
                                     <MenuItem Header="Move to Another Destination..." Click="MoveHistoryBtn_Click" />
                                     <MenuItem Header="Select Same Batch" Click="SelectHistoryBatchBtn_Click" />
                                     <MenuItem Header="Undo Selected..." Click="UndoHistoryBtn_Click" />
+                                    <Separator />
+                                    <MenuItem Header="Remove from History (Del)" Click="RemoveHistoryBtn_Click" />
                                 </ContextMenu>
                             </DataGrid.ContextMenu>
                             <DataGrid.Columns>

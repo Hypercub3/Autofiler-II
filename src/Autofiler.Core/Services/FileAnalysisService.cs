@@ -49,7 +49,7 @@ public sealed class FileAnalysisService
 
         if (!File.Exists(item.CurrentFullPath))
         {
-            item.AnalysisError = "File could not be found on disk.";
+            item.AnalysisError = QueueItem.MissingFileErrorMessage;
             item.Status = QueueItemStatus.Error;
             item.StatusMessage = item.AnalysisError;
             return;

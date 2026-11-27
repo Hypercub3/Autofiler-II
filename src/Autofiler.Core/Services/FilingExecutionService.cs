@@ -42,11 +42,17 @@ public sealed class FilingExecutionService
 
         if (!File.Exists(item.CurrentFullPath))
         {
+            item.AnalysisError = QueueItem.MissingFileErrorMessage;
+            item.Status = QueueItemStatus.Error;
+            item.StatusMessage = QueueItem.MissingFileErrorMessage;
+            _db.SaveQueueItem(item);
+
             return new FilingOutcome
             {
                 QueueItemId = item.Id,
                 SourcePath = item.CurrentFullPath,
                 Succeeded = false,
+                IsSourceMissing = true,
                 Message = $"Source file no longer exists: {item.CurrentFullPath}"
             };
         }

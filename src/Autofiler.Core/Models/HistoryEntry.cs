@@ -72,6 +72,7 @@ public sealed class FilingOutcome
     public string SourcePath { get; set; } = string.Empty;
     public string? DestinationPath { get; set; }
     public bool Succeeded { get; set; }
+    public bool IsSourceMissing { get; set; }
     public string Message { get; set; } = string.Empty;
     public HistoryEntry? HistoryEntry { get; set; }
 }

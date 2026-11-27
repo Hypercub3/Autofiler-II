@@ -550,6 +550,18 @@ public sealed class AutofilerDatabase : IDisposable
         }
     }
 
+    public void DeleteHistoryEntry(string id)
+    {
+        lock (_gate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM HistoryEntries WHERE Id = $id";
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // --- Credentials ---
 
     internal void SaveCredential(string provider, string encryptedKey)

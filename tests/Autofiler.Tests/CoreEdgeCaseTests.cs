@@ -688,4 +688,125 @@ public sealed class CoreEdgeCaseTests : IDisposable
         await orch.ReprocessQueueItemsAsync(ids, profile, preserveManualDestination: false);
         Assert.All(orch.GetQueueItems(), q => Assert.False(q.IsManualDestinationSelection));
     }
+
+    [Fact]
+    public async Task MissingFile_AutoRemovedWhenMonitoredFileDeletedOrRenamed()
+    {
+        var dbPath = Path.Combine(_tempRoot, "mon_delete.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var monDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "WatchedShots")).FullName;
+        var profile = orch.GetActiveProfile();
+        await orch.SetupMonitoredFolderAsync(monDir, profile.Id, DepthMode.RootOnly, 0, false, DepthMode.RootOnly, 0);
+
+        static async Task<bool> WaitUntilAsync(Func<bool> predicate, int timeoutMs = 6000)
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (predicate()) return true;
+                await Task.Delay(100);
+            }
+            return predicate();
+        }
+
+        // 1. Delete a queued monitored file -> automatically removed from queue
+        var shot1 = Path.Combine(monDir, "shot_1.txt");
+        File.WriteAllText(shot1, "temporary screenshot note");
+        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().Any(q => q.OriginalFileName == "shot_1.txt")));
+
+        File.Delete(shot1);
+        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().All(q => q.OriginalFileName != "shot_1.txt")));
+
+        // 2. Rename a queued monitored file -> old entry removed and new name queued
+        var shot2 = Path.Combine(monDir, "shot_2.txt");
+        var shot2Renamed = Path.Combine(monDir, "shot_2_renamed.txt");
+        File.WriteAllText(shot2, "renamed screenshot note");
+        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().Any(q => q.OriginalFileName == "shot_2.txt")));
+
+        File.Move(shot2, shot2Renamed);
+        Assert.True(await WaitUntilAsync(() =>
+            orch.GetQueueItems().All(q => q.OriginalFileName != "shot_2.txt") &&
+            orch.GetQueueItems().Any(q => q.OriginalFileName == "shot_2_renamed.txt")));
+    }
+
+    [Fact]
+    public async Task MissingFile_FilingMarksError_CannotBecomeReady_And_RemoveMissingPrunesOnlyMissing()
+    {
+        var dbPath = Path.Combine(_tempRoot, "missing_prune.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "MissingRoot")).FullName;
+        var dest = Directory.CreateDirectory(Path.Combine(root, "Archive")).FullName;
+        var keepFile = Path.Combine(root, "keep_me.txt");
+        var goneFile = Path.Combine(root, "gone.txt");
+        File.WriteAllText(keepFile, "still on disk");
+        File.WriteAllText(goneFile, "will be deleted");
+
+        var queued = await orch.OpenOneTimeFolderScanAsync(root, orch.GetActiveProfile(), DepthMode.RootOnly, 0);
+        Assert.Equal(2, queued.Count);
+
+        var keepItem = queued.Single(q => q.OriginalFileName == "keep_me.txt");
+        var goneItem = queued.Single(q => q.OriginalFileName == "gone.txt");
+        orch.SelectDestinationCandidate(keepItem.Id, dest);
+        orch.SelectDestinationCandidate(goneItem.Id, dest);
+
+        // Delete gone.txt externally, then attempt to file it
+        File.Delete(goneFile);
+        var outcome = orch.FileSingleItem(goneItem.Id);
+        Assert.False(outcome.Succeeded);
+        Assert.True(outcome.IsSourceMissing);
+
+        var reloadedGone = orch.GetQueueItem(goneItem.Id)!;
+        Assert.Equal(QueueItemStatus.Error, reloadedGone.Status);
+        Assert.True(reloadedGone.HasMissingFileError);
+        Assert.False(reloadedGone.IsReadyToFile);
+
+        // Re-selecting a destination or Keep in Place must not clear the missing-file error
+        orch.SelectDestinationCandidate(goneItem.Id, dest);
+        Assert.Equal(QueueItemStatus.Error, orch.GetQueueItem(goneItem.Id)!.Status);
+        Assert.False(orch.GetQueueItem(goneItem.Id)!.IsReadyToFile);
+
+        orch.SetKeepInPlace(goneItem.Id);
+        Assert.Equal(QueueItemStatus.Error, orch.GetQueueItem(goneItem.Id)!.Status);
+        Assert.False(orch.GetQueueItem(goneItem.Id)!.IsReadyToFile);
+
+        // Prune missing items removes only gone.txt and leaves keep_me.txt intact
+        int pruned = orch.RemoveMissingQueueItems();
+        Assert.Equal(1, pruned);
+        var remaining = orch.GetQueueItems();
+        Assert.Single(remaining);
+        Assert.Equal(keepItem.Id, remaining[0].Id);
+    }
+
+    [Fact]
+    public async Task RemoveHistoryEntries_DeletesSelectedRecordsWithoutTouchingDisk()
+    {
+        var dbPath = Path.Combine(_tempRoot, "hist_remove.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "HistRoot")).FullName;
+        var dest = Directory.CreateDirectory(Path.Combine(root, "Filed")).FullName;
+        var src = Path.Combine(root, "note.txt");
+        File.WriteAllText(src, "filed note");
+
+        var queued = await orch.OpenOneTimeFolderScanAsync(root, orch.GetActiveProfile(), DepthMode.RootOnly, 0);
+        orch.SelectDestinationCandidate(queued[0].Id, dest);
+        orch.KeepOriginalFilename(queued[0].Id);
+        var outcome = orch.FileSingleItem(queued[0].Id);
+        Assert.True(outcome.Succeeded);
+
+        var history = orch.GetHistoryEntries();
+        Assert.Single(history);
+        var destPath = history[0].CurrentFullPath;
+        Assert.True(File.Exists(destPath));
+
+        int removed = orch.RemoveHistoryEntries(new[] { history[0].Id });
+        Assert.Equal(1, removed);
+        Assert.Empty(orch.GetHistoryEntries());
+        Assert.True(File.Exists(destPath)); // File on disk untouched
+    }
 }

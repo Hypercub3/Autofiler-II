@@ -16,6 +16,18 @@ public sealed class FileArrivedEventArgs : EventArgs
     }
 }
 
+public sealed class FileRemovedEventArgs : EventArgs
+{
+    public MonitoredFolder MonitoredFolder { get; }
+    public string FilePath { get; }
+
+    public FileRemovedEventArgs(MonitoredFolder monitoredFolder, string filePath)
+    {
+        MonitoredFolder = monitoredFolder;
+        FilePath = filePath;
+    }
+}
+
 public sealed class FolderMonitorService : IDisposable
 {
     private readonly AutofilerDatabase _db;
@@ -25,6 +37,7 @@ public sealed class FolderMonitorService : IDisposable
     private bool _disposed;
 
     public event EventHandler<FileArrivedEventArgs>? FileArrived;
+    public event EventHandler<FileRemovedEventArgs>? FileRemoved;
 
     public FolderMonitorService(AutofilerDatabase db, SelfMoveTracker selfMoves)
     {
@@ -67,7 +80,12 @@ public sealed class FolderMonitorService : IDisposable
             };
 
             watcher.Created += (_, e) => OnFsEvent(folder.Id, e.FullPath);
-            watcher.Renamed += (_, e) => OnFsEvent(folder.Id, e.FullPath);
+            watcher.Deleted += (_, e) => OnFsRemoved(folder.Id, e.FullPath);
+            watcher.Renamed += (_, e) =>
+            {
+                OnFsRemoved(folder.Id, e.OldFullPath);
+                OnFsEvent(folder.Id, e.FullPath);
+            };
             watcher.EnableRaisingEvents = true;
 
             _watchers[folder.Id] = new WatcherEntry(folder, watcher);
@@ -95,6 +113,28 @@ public sealed class FolderMonitorService : IDisposable
     }
 
     public bool IsWatching(string monitoredFolderId) => _watchers.ContainsKey(monitoredFolderId);
+
+    private void OnFsRemoved(string monitoredFolderId, string fullPath)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(fullPath))
+            return;
+
+        if (!_watchers.TryGetValue(monitoredFolderId, out var entry))
+            return;
+
+        var folder = entry.Folder;
+        if (folder.IsPaused)
+            return;
+
+        var normPath = AutofilerDatabase.NormalizePath(fullPath);
+
+        if (_pendingFiles.TryRemove(normPath, out var pending))
+        {
+            try { pending.Cancel(); pending.Dispose(); } catch { }
+        }
+
+        FileRemoved?.Invoke(this, new FileRemovedEventArgs(folder, normPath));
+    }
 
     private void OnFsEvent(string monitoredFolderId, string fullPath)
     {

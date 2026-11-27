@@ -61,6 +61,8 @@ public sealed class FileEvidence
 
 public sealed class QueueItem
 {
+    public const string MissingFileErrorMessage = "File could not be found on disk.";
+
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public QueueItemSource SourceType { get; set; } = QueueItemSource.OneTimeSession;
     public string? SessionId { get; set; }
@@ -94,11 +96,14 @@ public sealed class QueueItem
     public DateTimeOffset QueuedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    public bool HasMissingFileError =>
+        string.Equals(AnalysisError, MissingFileErrorMessage, StringComparison.Ordinal);
+
     public bool IsReadyToFile
     {
         get
         {
-            if (IsDeferred || Status is QueueItemStatus.Analyzing or QueueItemStatus.Error or QueueItemStatus.Filed)
+            if (IsDeferred || HasMissingFileError || Status is QueueItemStatus.Analyzing or QueueItemStatus.Error or QueueItemStatus.Filed)
                 return false;
 
             if (IsKeepInPlace)
@@ -118,6 +123,13 @@ public sealed class QueueItem
     {
         if (Status == QueueItemStatus.Filed || Status == QueueItemStatus.Analyzing)
             return;
+
+        if (HasMissingFileError)
+        {
+            Status = QueueItemStatus.Error;
+            StatusMessage = MissingFileErrorMessage;
+            return;
+        }
 
         if (IsDeferred)
         {

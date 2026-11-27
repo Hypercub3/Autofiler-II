@@ -42,6 +42,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 | | **Copy File Path(s)** | — | Always visible | Copies to clipboard |
 | **6. Selection** | **Select ▶** *(submenu)* | — | Always visible | No |
 | **7. Queue Management** | **Remove from Queue (Del)** | `Del` | Always visible | No |
+| | **Remove Missing File(s)** *(count)* | — | Shown only when ≥1 queued item is missing on disk | No |
 
 ---
 
@@ -259,6 +260,11 @@ All helpers in the **Select** submenu operate exclusively on the **currently vis
 - **Enabled When**: At least 1 item is selected.
 - **Behavior**: Removes the selected item(s) from the Filing Queue database. **Files on disk are completely untouched.**
 
+#### Remove Missing File(s)
+- **Dynamic Visibility**: Shown only when at least one item in the Filing Queue has a missing-file error or no longer exists on disk.
+- **Dynamic Label**: `Remove Missing File (1)` or `Remove Missing Files (<count>)`.
+- **Behavior**: Prunes all non-analyzing queue items whose source file no longer exists on disk. **Files on disk are completely untouched.**
+
 ---
 
 ## Why Is a Menu Item Disabled or Hidden?
@@ -304,6 +310,7 @@ Right-clicking a row in the **History & Undo** table provides:
 - **Move to Another Destination...**: Opens `MoveDestinationDialog` for the primary selected entry to move it to an alternative destination immediately.
 - **Select Same Batch**: Highlights all visible history entries sharing the primary entry's `LastFilingBatchId`.
 - **Undo Selected...**: Opens `UndoPreviewDialog` (single selection) or `BatchUndoPreviewDialog` (multi-selection) to preview and safely restore files back to their previous/original locations with overwrite checks.
+- **Remove from History (Del)**: Confirms and deletes the selected history record(s) from the database without touching files on disk.
 
 ### System Tray Context Menu
 Right-clicking the **Autofiler II** icon in the Windows system tray rebuilds dynamically on open:

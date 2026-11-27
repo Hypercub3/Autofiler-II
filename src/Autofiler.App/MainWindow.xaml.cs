@@ -269,6 +269,11 @@ public partial class MainWindow : Window
                 }
             }
         }
+        else if (MainTabs.SelectedIndex == 2 && Keyboard.Modifiers == ModifierKeys.None && e.Key == Key.Delete)
+        {
+            RemoveHistoryBtn_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
     }
 
     private static bool IsEditingTextInput()
@@ -303,19 +308,49 @@ public partial class MainWindow : Window
         }
 
         var result = _orchestrator.FileReadyItems(readyIds);
+        HandleBatchFilingResult(result, "selected items");
+    }
+
+    private void HandleBatchFilingResult(BatchFilingResult result, string scopeLabel)
+    {
         if (result.FailedCount == 0)
         {
-            SetStatus($"Filed {result.SucceededCount} selected file(s).");
+            SetStatus($"Filed {result.SucceededCount} file(s) successfully.");
+            return;
         }
-        else
+
+        var missingIds = result.Outcomes
+            .Where(o => !o.Succeeded && o.IsSourceMissing && !string.IsNullOrWhiteSpace(o.QueueItemId))
+            .Select(o => o.QueueItemId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var details = string.Join("\n", result.Outcomes.Select(o =>
+            $"{(o.Succeeded ? "[OK]" : "[FAILED]")} {Path.GetFileName(o.SourcePath)}: {o.Message}"));
+        SetStatus($"Batch completed: {result.SucceededCount} succeeded, {result.FailedCount} failed.");
+
+        if (missingIds.Count > 0)
         {
-            var details = string.Join("\n", result.Outcomes.Select(o =>
-                $"{(o.Succeeded ? "[OK]" : "[FAILED]")} {Path.GetFileName(o.SourcePath)}: {o.Message}"));
-            SetStatus($"Batch completed: {result.SucceededCount} succeeded, {result.FailedCount} failed.");
-            System.Windows.MessageBox.Show(this,
-                $"Filing selected items completed with partial results:\n\n{details}",
-                "Batch Filing Report", MessageBoxButton.OK, MessageBoxImage.Warning);
+            var prompt = $"Filing {scopeLabel} completed with partial results:\n\n{details}\n\n" +
+                $"Remove the {missingIds.Count} missing file(s) from the Filing Queue?";
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                prompt,
+                "Batch Filing Report",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+
+            if (confirm == MessageBoxResult.Yes)
+            {
+                int removed = _orchestrator.RemoveQueueItems(missingIds);
+                SetStatus($"Batch completed ({result.SucceededCount} filed). Removed {removed} missing item(s) from queue.");
+            }
+            return;
         }
+
+        System.Windows.MessageBox.Show(this,
+            $"Filing {scopeLabel} completed with partial results:\n\n{details}",
+            "Batch Filing Report", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void SelectDestinationCandidateByIndex(int index)
@@ -426,17 +461,22 @@ public partial class MainWindow : Window
         int readyCount = items.Count(i => i.IsReadyToFile);
         int needsDecision = items.Count(i => i.Status == QueueItemStatus.NeedsDecision);
         int deferred = items.Count(i => i.Status == QueueItemStatus.Deferred);
+        int errors = items.Count(i => i.Status == QueueItemStatus.Error);
+        int missingCount = CountMissingQueueItems(items);
 
         bool isFiltered = !string.IsNullOrWhiteSpace(QueueSearchBox.Text) || QueueStatusFilterCombo.SelectedIndex > 0;
         ClearQueueFilterBtn.Visibility = isFiltered ? Visibility.Visible : Visibility.Collapsed;
 
         var prefix = isFiltered ? $"Showing {rows.Count} of {items.Count}  •  " : string.Empty;
         QueueCountsText.Text = $"{prefix}{items.Count} queued  •  {readyCount} ready  •  {needsDecision} need decision"
-            + (deferred > 0 ? $"  •  {deferred} deferred" : string.Empty);
+            + (deferred > 0 ? $"  •  {deferred} deferred" : string.Empty)
+            + (errors > 0 ? $"  •  {errors} {(errors == 1 ? "error" : "errors")}" : string.Empty);
 
         FileReadyBtn.Content = readyCount == 1 ? "File 1 file" : $"File {readyCount} files";
         FileReadyBtn.IsEnabled = readyCount > 0;
         ClearQueueBtn.IsEnabled = items.Count > 0;
+        RemoveMissingBtn.Visibility = missingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RemoveMissingBtn.Content = missingCount == 1 ? "Remove Missing (1)" : $"Remove Missing ({missingCount})";
 
         // Re-select previous item(s) if still present
         var matchingRows = _selectedQueueItemIds.Count > 0
@@ -475,6 +515,14 @@ public partial class MainWindow : Window
         _suppressEvents = false;
 
         RenderInspector(primarySelect?.Item);
+    }
+
+    private static int CountMissingQueueItems(IReadOnlyList<QueueItem> items)
+    {
+        bool checkDisk = items.Count <= 250;
+        return items.Count(i =>
+            i.HasMissingFileError ||
+            (checkDisk && i.Status != QueueItemStatus.Analyzing && !File.Exists(i.CurrentFullPath)));
     }
 
     private List<QueueItem> ApplyQueueFilters(List<QueueItem> items)
@@ -718,6 +766,12 @@ public partial class MainWindow : Window
             ? "Remove from Queue (Del)"
             : $"Remove {count} Selected from Queue (Del)";
         QueueCtxRemove.IsEnabled = count > 0;
+
+        int missingCount = CountMissingQueueItems(_orchestrator.GetQueueItems());
+        QueueCtxRemoveMissing.Visibility = missingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        QueueCtxRemoveMissing.Header = missingCount == 1
+            ? "Remove Missing File (1)"
+            : $"Remove Missing Files ({missingCount})";
     }
 
     private void PopulateSetDestinationSubmenu(IReadOnlyList<QueueRowVm> selected)
@@ -940,7 +994,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var fingerprint = BuildInspectorFingerprint(item);
+        bool fileExists = File.Exists(item.CurrentFullPath);
+        bool folderExists = Directory.Exists(item.CurrentFolderPath);
+        var fingerprint = BuildInspectorFingerprint(item, fileExists, folderExists);
         if (string.Equals(_lastInspectorFingerprint, fingerprint, StringComparison.Ordinal))
             return;
         _lastInspectorFingerprint = fingerprint;
@@ -950,6 +1006,8 @@ public partial class MainWindow : Window
 
         InspOriginalName.Text = item.OriginalFileName;
         InspCurrentFolder.Text = $"Current folder: {item.CurrentFolderPath}";
+        InspOpenFileBtn.IsEnabled = fileExists;
+        InspRevealBtn.IsEnabled = fileExists || folderExists;
         InspUnderstanding.Text = string.IsNullOrWhiteSpace(item.FileUnderstandingSummary)
             ? "No summary available."
             : item.FileUnderstandingSummary;
@@ -958,7 +1016,14 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(item.AnalysisError))
         {
             InspErrorBanner.Visibility = Visibility.Visible;
-            InspErrorText.Text = item.AnalysisError;
+            InspErrorText.Text = item.HasMissingFileError
+                ? "File could not be found on disk. It may have been moved, renamed, or deleted outside Autofiler II."
+                : item.AnalysisError;
+        }
+        else if (!fileExists && item.Status != QueueItemStatus.Analyzing)
+        {
+            InspErrorBanner.Visibility = Visibility.Visible;
+            InspErrorText.Text = "File could not be found on disk. It may have been moved, renamed, or deleted outside Autofiler II.";
         }
         else
         {
@@ -988,15 +1053,17 @@ public partial class MainWindow : Window
         FilenameCandidatesList.ItemsSource = nameCards;
         InspPlannedFilenameBox.Text = item.PlannedFileName;
 
-        FileSingleItemBtn.IsEnabled = item.IsReadyToFile;
+        FileSingleItemBtn.IsEnabled = item.IsReadyToFile && fileExists;
         InspDeferBtn.Content = item.IsDeferred ? "Undefer" : "Defer";
     }
 
-    private static string BuildInspectorFingerprint(QueueItem item)
+    private static string BuildInspectorFingerprint(QueueItem item, bool fileExists, bool folderExists)
     {
         var sb = new System.Text.StringBuilder(512);
         sb.Append(item.Id).Append('\u001f')
           .Append((int)item.Status).Append('\u001f')
+          .Append(fileExists).Append('\u001f')
+          .Append(folderExists).Append('\u001f')
           .Append(item.OriginalFileName).Append('\u001f')
           .Append(item.CurrentFolderPath).Append('\u001f')
           .Append(item.FileUnderstandingSummary).Append('\u001f')
@@ -1190,6 +1257,22 @@ public partial class MainWindow : Window
         SetStatus(outcome.Message);
         if (!outcome.Succeeded)
         {
+            if (outcome.IsSourceMissing)
+            {
+                var confirm = System.Windows.MessageBox.Show(
+                    this,
+                    $"{outcome.Message}\n\nRemove this missing file from the Filing Queue?",
+                    "File Not Found",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (confirm == MessageBoxResult.Yes)
+                {
+                    _orchestrator.RemoveQueueItem(outcome.QueueItemId);
+                    SetStatus("Removed missing file from the Filing Queue.");
+                }
+                return;
+            }
+
             System.Windows.MessageBox.Show(this, outcome.Message, "Could Not File Item",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
         }
@@ -1198,21 +1281,7 @@ public partial class MainWindow : Window
     private void FileReadyBtn_Click(object sender, RoutedEventArgs e)
     {
         var result = _orchestrator.FileReadyItems();
-        if (result.FailedCount == 0)
-        {
-            SetStatus($"Filed {result.SucceededCount} file(s) successfully.");
-        }
-        else
-        {
-            var details = string.Join("\n", result.Outcomes.Select(o =>
-                $"{(o.Succeeded ? "[OK]" : "[FAILED]")} {Path.GetFileName(o.SourcePath)}: {o.Message}"));
-            SetStatus($"Batch completed: {result.SucceededCount} succeeded, {result.FailedCount} failed.");
-            System.Windows.MessageBox.Show(this,
-                $"Batch filing completed with partial results:\n\n{details}",
-                "Batch Filing Report",
-                MessageBoxButton.OK,
-                MessageBoxImage.Warning);
-        }
+        HandleBatchFilingResult(result, "ready items");
     }
 
     private void InspPlannedFilenameBox_KeyDown(object sender, WpfKeyEventArgs e)
@@ -1437,10 +1506,27 @@ public partial class MainWindow : Window
     private void RemoveQueueItemBtn_Click(object sender, RoutedEventArgs e)
     {
         var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selected.Count == 0 && !string.IsNullOrWhiteSpace(_selectedQueueItemId))
+            selected.Add(_selectedQueueItemId);
         if (selected.Count == 0) return;
 
         int removed = _orchestrator.RemoveQueueItems(selected);
         SetStatus($"Removed {removed} item(s) from queue (files on disk untouched).");
+    }
+
+    private void RemoveSelectedInspectorItemBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_selectedQueueItemId)) return;
+        _orchestrator.RemoveQueueItem(_selectedQueueItemId);
+        SetStatus("Removed item from queue (files on disk untouched).");
+    }
+
+    private void RemoveMissingQueueItemsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        int removed = _orchestrator.RemoveMissingQueueItems();
+        SetStatus(removed > 0
+            ? $"Removed {removed} missing file(s) from the Filing Queue."
+            : "No missing files found in the Filing Queue.");
     }
 
     private void ClearQueueBtn_Click(object sender, RoutedEventArgs e)
@@ -1708,6 +1794,29 @@ public partial class MainWindow : Window
 
         var primary = HistoryGrid.SelectedItem as HistoryEntry;
         SelectHistoryBatchBtn.IsEnabled = primary is not null && !string.IsNullOrWhiteSpace(primary.LastFilingBatchId);
+        RemoveHistoryBtn.IsEnabled = selected.Count > 0;
+    }
+
+    private void RemoveHistoryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = HistoryGrid.SelectedItems.Cast<HistoryEntry>().ToList();
+        if (selected.Count == 0) return;
+
+        var prompt = selected.Count == 1
+            ? $"Remove \"{selected[0].CurrentFileName}\" from History?\n\nFiles on disk will not be moved or deleted, and undo will no longer be available for this entry."
+            : $"Remove {selected.Count} selected entries from History?\n\nFiles on disk will not be moved or deleted, and undo will no longer be available for these entries.";
+
+        var confirm = System.Windows.MessageBox.Show(
+            this,
+            prompt,
+            "Remove from History",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        int removed = _orchestrator.RemoveHistoryEntries(selected.Select(h => h.Id));
+        SetStatus($"Removed {removed} entry(ies) from History (files on disk untouched).");
     }
 
     private void OpenSelectedHistoryFileBtn_Click(object sender, RoutedEventArgs e)

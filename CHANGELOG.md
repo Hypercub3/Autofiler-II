@@ -26,8 +26,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Persistent **Window size, position, maximized state, and pane splitter widths** across restarts.
 - System tray live **queued/decision count** in the menu and tooltip, **Windows tray notifications** when monitored folders queue files needing a decision, and **Pause All / Resume All** controls in both the tray menu and Monitored Folders tab.
 - **History Search** bar, **Select Same Batch** button, and **Batch Undo** (`BatchUndoPreviewDialog`) for previewing and restoring multiple selected history entries together.
+- **Missing-File Cleanup & History Removal**: Added **Remove from Queue** buttons directly in the inspector error banner and inspector action bar, a dynamic **Remove Missing (N)** toolbar button and Queue right-click menu action to prune all queue entries whose source files no longer exist on disk, one-click prompts to remove missing files when single or batch filing encounters vanished sources, and a **Remove from History** button/context menu action (`Delete` key) on the **History & Undo** tab.
 
 ### Changed
+- Monitored folders (`FolderMonitorService`) now watch file deletions and external renames (`OldFullPath`), automatically removing stale entries from the Filing Queue when a monitored file is deleted, moved away, or renamed outside Autofiler II.
 - Made text in the Filing Queue right-hand inspector pane (filename, current folder, analysis errors, evidence & understanding, destination ranking paths/reasons, and filename suggestions) selectable and copyable, while preserving active text selections during background queue refreshes.
 - Prompt Library dropdowns now preserve their selected entries across refreshes, prompt before overwriting when saving a duplicate entry name, confirm before deleting saved prompts, and disable row action buttons when no entry is selected.
 
@@ -35,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Removed the redundant **Saved Prompt Library Entries** table below the task prompt editors in the **Profiles & Prompts** tab now that each task prompt row provides its own dropdown, **Load**, **Update**, **Save to Library...**, and **Delete** controls.
 
 ### Fixed
+- Fixed missing source files remaining stuck in `Ready` state when filing fails or after manually selecting a destination/keep-in-place, and prevented newly arrived monitored files that vanish before analysis finishes from leaving orphaned error items in the queue.
 - Fixed selected rows in the Filing Queue and History tables losing their highlight color when opening the right-click context menu or moving focus to another pane.
 - Fixed header layout alignment on the task prompt rows so action buttons align cleanly to the right without colliding with labels.
 

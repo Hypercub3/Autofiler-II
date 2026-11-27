@@ -6,14 +6,14 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 
 - **Filing Queue & Explicit Approval**
   - Displays each queued file's current folder, original filename, planned filename, planned destination, and status (`Ready`, `Needs Decision`, `Deferred`, `Error`), with live search and status filtering.
-  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, and **Select** helpers — see the full [Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
+  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Remove**, **Remove Missing**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, **Select** helpers, **Remove from Queue**, and **Remove Missing Files** — see the full [Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
   - Preselects clear existing matches, leaves uncertain matches and proposed new folders pending until approved, and shows exact batch counts (e.g., `File 8 files`) before applying.
   - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
 - **One-Time Cleanup & Continuous Folder Monitoring**
   - **Open Folder** starts a one-time session with selectable scan depth without adding the folder to the monitored list.
   - **Monitor Folder** persists monitored roots, assigned profiles, monitoring depth, and paused/running state across launches, with **Pause All / Resume All** controls and an optional **Review existing files** toggle.
   - Independent **Scan depth** and **Monitoring depth** controls (`Root only`, `Up to X levels deep`, `Entire folder tree`) separate from destination folder discovery.
-  - Waits for newly arrived files to finish copying before queuing and tracks approved self-moves so filed items are not re-queued.
+  - Waits for newly arrived files to finish copying before queuing, tracks approved self-moves so filed items are not re-queued, and automatically removes queued entries if monitored files are deleted or renamed externally.
 - **Evidence-Based Destination Ranking & Filename Suggestions**
   - Explains why each candidate destination ranked where it did using folder paths, names of files already stored in candidate folders (names only), and the incoming file's name, metadata, and extracted text content (`.pdf` via PdfPig, `.docx`/`.xlsx`/`.pptx` OpenXML, and plain-text/code formats).
   - Supports choosing lower-ranked destinations, browsing to any folder, proposing/creating new folders, or keeping files in place.
@@ -27,7 +27,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
   - Includes a built-in local evidence engine for offline or fallback ranking.
 - **History, Corrections & Undo**
   - Records original and current locations, alternative destinations considered, batch groupings, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
-  - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, and single or **Batch Undo** with pre-restore previews and overwrite protection.
+  - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, single or **Batch Undo** with pre-restore previews and overwrite protection, and **Remove from History** (`Delete`) to forget old or deleted-file records.
 - **System Tray, Startup & File Explorer Integration**
   - Runs quietly in the Windows system tray with live queue counts, optional Windows notifications when monitored arrivals need a decision, **Pause All / Resume All**, and a **Start with Windows (minimized to tray)** setting.
   - Remembers window size, position, maximized state, and pane splitter widths across restarts.
