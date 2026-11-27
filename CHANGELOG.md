@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- Detailed context menu reference documentation (`docs/CONTEXT_MENU_REFERENCE.md`) covering the Filing Queue right-click menu (dynamic labels, visibility/enabling rules, multi-select behavior, submenus, Batch Rename rules, and troubleshooting matrix) plus History, System Tray, and Windows File Explorer context menus.
 - Git repository configuration (`.gitignore` and `.gitattributes`) for .NET/WPF builds, release packages, and consistent line endings.
 - Assembly version and product metadata (`0.1.0`, `Autofiler II`) in `Autofiler.App` and `Autofiler.Core` project files, plus self-contained Windows x64 release packaging instructions in `README.md`.
 - Per-task **Update**, **Rename...**, and **Delete** buttons on all three task prompt rows (**Understand the incoming file**, **Rank destination folders**, and **Suggest filenames**) in the **Profiles & Prompts** tab to manage saved Prompt Library entries directly in place.

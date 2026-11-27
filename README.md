@@ -6,7 +6,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 
 - **Filing Queue & Explicit Approval**
   - Displays each queued file's current folder, original filename, planned filename, planned destination, and status (`Ready`, `Needs Decision`, `Deferred`, `Error`), with live search and status filtering.
-  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, and **Select** helpers), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
+  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Set Destination...**, **Keep in Place**, **Keep Original Name**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, and **Select** helpers — see the full [Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
   - Preselects clear existing matches, leaves uncertain matches and proposed new folders pending until approved, and shows exact batch counts (e.g., `File 8 files`) before applying.
   - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
 - **One-Time Cleanup & Continuous Folder Monitoring**
@@ -73,6 +73,8 @@ Autofiler II/
 ├── README.md                    # Project documentation
 ├── CHANGELOG.md                 # Version and change history
 ├── AGENTS.md                    # Workspace automation rules for keeping docs updated
+├── docs/
+│   └── CONTEXT_MENU_REFERENCE.md # Detailed behavior reference for all context menus
 ├── src/
 │   ├── Autofiler.App/           # WPF desktop UI, custom icon assets, dialogs, tray icon, single-instance bootstrap
 │   └── Autofiler.Core/          # Models, services, AI/local analysis, folder monitor, SQLite storage
