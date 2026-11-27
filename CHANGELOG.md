@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Removed the redundant **Saved Prompt Library Entries** table below the task prompt editors in the **Profiles & Prompts** tab now that each task prompt row provides its own dropdown, **Load**, **Update**, **Save to Library...**, and **Delete** controls.
 
 ### Fixed
+- Fixed selected rows in the Filing Queue and History tables losing their highlight color when opening the right-click context menu or moving focus to another pane.
 - Fixed header layout alignment on the task prompt rows so action buttons align cleanly to the right without colliding with labels.
 
 ## [0.1.0] - 2026-11-20
