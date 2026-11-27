@@ -11,9 +11,10 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
   - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
 - **One-Time Cleanup & Continuous Folder Monitoring**
   - **Open Folder** starts a one-time session with selectable scan depth without adding the folder to the monitored list.
-  - **Monitor Folder** persists monitored roots, assigned profiles, monitoring depth, and paused/running state across launches, with **Pause All / Resume All** controls and an optional **Review existing files** toggle.
+  - **Monitor Folder** persists monitored roots, assigned profiles, monitoring depth, auto-filing settings, and paused/running state across launches, with **Pause All / Resume All** controls and an optional **Review existing files** toggle.
+  - **Optional Per-Folder Auto-Filing**: Opt in per monitored folder to automatically file **newly arriving** files matching an **existing destination folder** above a configurable confidence threshold (default `75%`, adjustable `50–99%`) and clear-match margin, with per-folder choice to rename using the top suggested filename or keep the original filename. Existing files scanned during setup/manual scans, uncertain matches, proposed new folders, and filename conflicts safely fall back to the Filing Queue without overwriting files.
   - Independent **Scan depth** and **Monitoring depth** controls (`Root only`, `Up to X levels deep`, `Entire folder tree`) separate from destination folder discovery.
-  - Waits for newly arrived files to finish copying before queuing, tracks approved self-moves so filed items are not re-queued, and automatically removes queued entries if monitored files are deleted or renamed externally.
+  - Waits for newly arrived files to finish copying before queuing or auto-filing, tracks approved/auto-filed self-moves (and undos) so filed or restored items are not re-queued, and automatically removes queued entries if monitored files are deleted or renamed externally.
 - **Evidence-Based Destination Ranking & Filename Suggestions**
   - Explains why each candidate destination ranked where it did using folder paths, names of files already stored in candidate folders (names only), and the incoming file's name, metadata, and extracted text content (`.pdf` via PdfPig, `.docx`/`.xlsx`/`.pptx` OpenXML, and plain-text/code formats).
   - Supports choosing lower-ranked destinations, browsing to any folder, proposing/creating new folders, or keeping files in place.
@@ -26,10 +27,10 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
   - Supports **OpenAI**, **Google (Gemini)**, **Anthropic**, and **OpenRouter** with live provider model listing, search/filtering, and encrypted per-user API key storage.
   - Includes a built-in local evidence engine for offline or fallback ranking.
 - **History, Corrections & Undo**
-  - Records original and current locations, alternative destinations considered, batch groupings, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
-  - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, single or **Batch Undo** with pre-restore previews and overwrite protection, and **Remove from History** (`Delete`) to forget old or deleted-file records.
+  - Records original and current locations, alternative destinations considered, batch groupings, `Auto-filed` actions, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
+  - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, single or **Batch Undo** (including auto-filed items, with self-move suppression and overwrite protection), and **Remove from History** (`Delete`) to forget old or deleted-file records.
 - **System Tray, Startup & File Explorer Integration**
-  - Runs quietly in the Windows system tray with live queue counts, optional Windows notifications when monitored arrivals need a decision, **Pause All / Resume All**, and a **Start with Windows (minimized to tray)** setting.
+  - Runs quietly in the Windows system tray with live queue counts, `[Running • Auto]` / `[Paused • Auto]` folder indicators, separate Windows notifications for decisions/auto-file conflicts and completed auto-filings, **Pause All / Resume All**, and a **Start with Windows (minimized to tray)** setting.
   - Remembers window size, position, maximized state, and pane splitter widths across restarts.
   - Single-instance architecture with IPC forwarding and a File Explorer right-click command to organize selected files on demand (even inside paused monitored folders).
 

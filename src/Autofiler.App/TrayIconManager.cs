@@ -10,21 +10,25 @@ public sealed class TrayIconManager : IDisposable
 {
     private readonly QueueOrchestrator _orchestrator;
     private readonly Action _onOpenQueue;
+    private readonly Action _onOpenHistory;
     private readonly Action _onExit;
     private readonly Action<Action> _dispatchUi;
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly Icon _icon;
+    private bool _lastBalloonOpensHistory;
     private bool _disposed;
 
     public TrayIconManager(
         QueueOrchestrator orchestrator,
         Action onOpenQueue,
+        Action onOpenHistory,
         Action onExit,
         Action<Action> dispatchUi)
     {
         _orchestrator = orchestrator;
         _onOpenQueue = onOpenQueue;
+        _onOpenHistory = onOpenHistory;
         _onExit = onExit;
         _dispatchUi = dispatchUi;
 
@@ -39,12 +43,19 @@ public sealed class TrayIconManager : IDisposable
         };
 
         _notifyIcon.DoubleClick += (_, _) => _onOpenQueue();
-        _notifyIcon.BalloonTipClicked += (_, _) => _onOpenQueue();
+        _notifyIcon.BalloonTipClicked += (_, _) =>
+        {
+            if (_lastBalloonOpensHistory)
+                _onOpenHistory();
+            else
+                _onOpenQueue();
+        };
         _menu.Opening += (_, _) => RebuildMenu();
 
         _orchestrator.MonitoredFoldersChanged += OnStateChanged;
         _orchestrator.QueueChanged += OnStateChanged;
         _orchestrator.MonitoredItemQueued += OnMonitoredItemQueued;
+        _orchestrator.MonitoredItemAutoFiled += OnMonitoredItemAutoFiled;
 
         UpdateTooltip();
         RebuildMenu();
@@ -56,10 +67,40 @@ public sealed class TrayIconManager : IDisposable
         _dispatchUi(UpdateTooltip);
     }
 
+    private void OnMonitoredItemAutoFiled(object? sender, MonitoredItemAutoFiledEventArgs e)
+    {
+        if (_disposed) return;
+
+        var settings = _orchestrator.Database.GetSettings();
+        if (!settings.ShowAutoFileNotifications)
+            return;
+
+        var fileName = Path.GetFileName(e.Outcome.DestinationPath ?? e.Outcome.SourcePath);
+        var destDir = Path.GetDirectoryName(e.Outcome.DestinationPath ?? string.Empty);
+        var destLeaf = string.IsNullOrWhiteSpace(destDir) ? string.Empty : Path.GetFileName(destDir);
+        if (string.IsNullOrWhiteSpace(destLeaf))
+            destLeaf = destDir ?? string.Empty;
+
+        var message = $"\"{fileName}\" -> {destLeaf} ({e.ConfidencePercent}% confidence). Click to view in History.";
+
+        _dispatchUi(() =>
+        {
+            if (_disposed) return;
+            _lastBalloonOpensHistory = true;
+            UpdateTooltip();
+            _notifyIcon.ShowBalloonTip(4000, "Autofiler II — Auto-Filed", message, ToolTipIcon.Info);
+        });
+    }
+
     private void OnMonitoredItemQueued(object? sender, MonitoredItemQueuedEventArgs e)
     {
         if (_disposed) return;
-        if (e.Item.Status != QueueItemStatus.NeedsDecision)
+
+        bool isAutoFileConflict = e.Item.HasAutoFileConflictError;
+        bool shouldNotify = e.Item.Status == QueueItemStatus.NeedsDecision
+            || (e.MonitoredFolder.AutoFileEnabled && (isAutoFileConflict || e.Item.Status is QueueItemStatus.Error or QueueItemStatus.Ready));
+
+        if (!shouldNotify)
             return;
 
         var settings = _orchestrator.Database.GetSettings();
@@ -72,15 +113,37 @@ public sealed class TrayIconManager : IDisposable
         if (string.IsNullOrWhiteSpace(folderName))
             folderName = e.MonitoredFolder.RootPath;
 
-        var message = needsDecisionCount <= 1
-            ? $"\"{e.Item.OriginalFileName}\" in {folderName} needs your decision."
-            : $"\"{e.Item.OriginalFileName}\" in {folderName} needs your decision ({needsDecisionCount} waiting in queue).";
+        string title;
+        string message;
+        ToolTipIcon icon;
+
+        if (isAutoFileConflict)
+        {
+            title = "Autofiler II — Auto-File Conflict";
+            message = $"\"{e.Item.OriginalFileName}\" in {folderName} was kept in the Filing Queue because a file with the same name already exists at the destination.";
+            icon = ToolTipIcon.Warning;
+        }
+        else if (e.MonitoredFolder.AutoFileEnabled && e.Item.Status == QueueItemStatus.Ready)
+        {
+            title = "Autofiler II — Below Auto-File Threshold";
+            message = $"\"{e.Item.OriginalFileName}\" in {folderName} was queued for review ({e.Item.StatusMessage}).";
+            icon = ToolTipIcon.Info;
+        }
+        else
+        {
+            title = "Autofiler II — Decision Needed";
+            message = needsDecisionCount <= 1
+                ? $"\"{e.Item.OriginalFileName}\" in {folderName} needs your decision."
+                : $"\"{e.Item.OriginalFileName}\" in {folderName} needs your decision ({needsDecisionCount} waiting in queue).";
+            icon = ToolTipIcon.Info;
+        }
 
         _dispatchUi(() =>
         {
             if (_disposed) return;
+            _lastBalloonOpensHistory = false;
             UpdateTooltip();
-            _notifyIcon.ShowBalloonTip(5000, "Autofiler II — Decision Needed", message, ToolTipIcon.Info);
+            _notifyIcon.ShowBalloonTip(5000, title, message, icon);
         });
     }
 
@@ -160,16 +223,19 @@ public sealed class TrayIconManager : IDisposable
                 var leaf = Path.GetFileName(folder.RootPath);
                 if (string.IsNullOrWhiteSpace(leaf)) leaf = folder.RootPath;
 
+                var autoSuffix = folder.AutoFileEnabled ? " • Auto" : string.Empty;
                 var label = folder.IsPaused
-                    ? $"[Paused] Resume \"{leaf}\""
-                    : $"[Running] Pause \"{leaf}\"";
+                    ? $"[Paused{autoSuffix}] Resume \"{leaf}\""
+                    : $"[Running{autoSuffix}] Pause \"{leaf}\"";
 
                 var folderId = folder.Id;
                 var nextPaused = !folder.IsPaused;
 
                 var item = new ToolStripMenuItem(label)
                 {
-                    ToolTipText = folder.RootPath
+                    ToolTipText = folder.AutoFileEnabled
+                        ? $"{folder.RootPath} ({folder.AutoFileDisplay})"
+                        : folder.RootPath
                 };
                 item.Click += (_, _) => _orchestrator.SetMonitoredFolderPaused(folderId, nextPaused);
                 _menu.Items.Add(item);
@@ -238,6 +304,7 @@ public sealed class TrayIconManager : IDisposable
         _orchestrator.MonitoredFoldersChanged -= OnStateChanged;
         _orchestrator.QueueChanged -= OnStateChanged;
         _orchestrator.MonitoredItemQueued -= OnMonitoredItemQueued;
+        _orchestrator.MonitoredItemAutoFiled -= OnMonitoredItemAutoFiled;
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menu.Dispose();

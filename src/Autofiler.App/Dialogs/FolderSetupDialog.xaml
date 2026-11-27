@@ -107,6 +107,36 @@
                           Checked="ReviewExistingCheck_Changed" Unchecked="ReviewExistingCheck_Changed" />
                 <TextBlock Text="When checked, existing eligible files at the scan depth below will be queued immediately. When unchecked, Autofiler II watches only for future arrivals."
                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="20,2,0,0" />
+
+                <!-- Auto-Filing Options -->
+                <Border Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
+                        BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,12,0,0">
+                    <StackPanel>
+                        <CheckBox x:Name="AutoFileCheck" Content="Auto-file newly arriving files automatically" FontWeight="SemiBold"
+                                  Checked="AutoFileCheck_Changed" Unchecked="AutoFileCheck_Changed" />
+                        <TextBlock Text="Automatically moves newly arriving files to clear existing destination matches above the confidence threshold. Uncertain matches, proposed new folders, conflicts, and existing files from setup/manual scans still go to the Filing Queue."
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="20,2,0,0" />
+
+                        <StackPanel x:Name="AutoFileOptionsPanel" Margin="20,8,0,0" Visibility="Collapsed">
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="42" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="Minimum confidence:" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                <Slider x:Name="AutoFileThresholdSlider" Grid.Column="1" Minimum="50" Maximum="99" Value="75"
+                                        TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                        ValueChanged="AutoFileThresholdSlider_ValueChanged" />
+                                <TextBlock x:Name="AutoFileThresholdText" Grid.Column="2" Text="75%" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" HorizontalAlignment="Right" />
+                            </Grid>
+                            <CheckBox x:Name="AutoFileRenameCheck"
+                                      Content="Rename using top suggested filename (when enabled by profile)"
+                                      IsChecked="True" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </Border>
 

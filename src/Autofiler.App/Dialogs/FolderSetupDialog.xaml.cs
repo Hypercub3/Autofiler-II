@@ -27,6 +27,9 @@ public partial class FolderSetupDialog : Window
     public DepthMode MonitoringDepthMode => GetDepthMode(MonitorDepthCombo);
     public int MonitoringDepthLevels => ParseInt(MonitorLevelsBox.Text, 1);
     public bool ReviewExistingFiles => ReviewExistingCheck.IsChecked == true;
+    public bool AutoFileEnabled => AutoFileCheck.IsChecked == true;
+    public double AutoFileMinScore => Math.Clamp(Math.Round(AutoFileThresholdSlider.Value) / 100.0, 0.50, 0.99);
+    public bool AutoFileRenameWithSuggestion => AutoFileRenameCheck.IsChecked == true;
 
     public FolderSetupDialog(
         FolderDialogMode mode,
@@ -189,6 +192,20 @@ public partial class FolderSetupDialog : Window
         if (ScanDepthCard is null) return;
         ScanDepthCard.IsEnabled = ReviewExistingCheck.IsChecked == true;
         ScanDepthCard.Opacity = ReviewExistingCheck.IsChecked == true ? 1.0 : 0.55;
+    }
+
+    private void AutoFileCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (AutoFileOptionsPanel is null) return;
+        AutoFileOptionsPanel.Visibility = AutoFileCheck.IsChecked == true
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void AutoFileThresholdSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (AutoFileThresholdText is null) return;
+        AutoFileThresholdText.Text = $"{(int)Math.Round(AutoFileThresholdSlider.Value)}%";
     }
 
     private void ConfirmBtn_Click(object sender, RoutedEventArgs e)

@@ -7,6 +7,7 @@ public sealed class AppSettings
     public bool ExplorerContextMenuEnabled { get; set; }
     public bool StartWithWindows { get; set; }
     public bool ShowTrayNotifications { get; set; } = true;
+    public bool ShowAutoFileNotifications { get; set; } = true;
 
     // Persisted window geometry & pane splitter widths
     public double? WindowLeft { get; set; }

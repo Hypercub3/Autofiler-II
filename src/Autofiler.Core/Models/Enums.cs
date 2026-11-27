@@ -59,7 +59,8 @@ public enum HistoryActionType
     Filed = 0,
     KeptInPlace = 1,
     Corrected = 2,
-    Undone = 3
+    Undone = 3,
+    AutoFiled = 4
 }
 
 public static class DepthModeExtensions

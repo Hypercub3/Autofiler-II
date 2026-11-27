@@ -53,6 +53,11 @@ public partial class App : WpfApplication
                 ShowAndActivateMainWindow();
                 _mainWindow?.SelectQueueTab();
             }),
+            onOpenHistory: () => Dispatcher.Invoke(() =>
+            {
+                ShowAndActivateMainWindow();
+                _mainWindow?.SelectHistoryTab();
+            }),
             onExit: () => Dispatcher.Invoke(RequestExplicitExit),
             dispatchUi: action => Dispatcher.BeginInvoke(action));
 

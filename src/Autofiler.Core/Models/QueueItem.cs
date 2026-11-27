@@ -62,6 +62,7 @@ public sealed class FileEvidence
 public sealed class QueueItem
 {
     public const string MissingFileErrorMessage = "File could not be found on disk.";
+    public const string AutoFileConflictPrefix = "Auto-file skipped";
 
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public QueueItemSource SourceType { get; set; } = QueueItemSource.OneTimeSession;
@@ -98,6 +99,10 @@ public sealed class QueueItem
 
     public bool HasMissingFileError =>
         string.Equals(AnalysisError, MissingFileErrorMessage, StringComparison.Ordinal);
+
+    public bool HasAutoFileConflictError =>
+        !string.IsNullOrWhiteSpace(AnalysisError) &&
+        AnalysisError.StartsWith(AutoFileConflictPrefix, StringComparison.Ordinal);
 
     public bool IsReadyToFile
     {
@@ -143,6 +148,10 @@ public sealed class QueueItem
             Status = QueueItemStatus.Error;
             return;
         }
+
+        // Clear stale Error status once blocking error has been resolved or overridden
+        if (Status == QueueItemStatus.Error)
+            Status = QueueItemStatus.NeedsDecision;
 
         if (IsReadyToFile)
         {

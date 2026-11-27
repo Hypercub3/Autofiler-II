@@ -391,32 +391,53 @@
                     <DataGrid x:Name="MonitoredGrid" Grid.Row="1" SelectionMode="Single" IsReadOnly="True"
                               SelectionChanged="MonitoredGrid_SelectionChanged">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Status" Binding="{Binding StateDisplay}" Width="95" />
+                            <DataGridTextColumn Header="Status" Binding="{Binding StateDisplay}" Width="85" />
                             <DataGridTextColumn Header="Folder Path" Binding="{Binding RootPath}" Width="*" />
-                            <DataGridTextColumn Header="Profile" Binding="{Binding ProfileName}" Width="170" />
-                            <DataGridTextColumn Header="Monitoring Depth" Binding="{Binding MonitoringDepthDisplay}" Width="170" />
-                            <DataGridTextColumn Header="Last Scan" Binding="{Binding LastScanDisplay}" Width="160" />
+                            <DataGridTextColumn Header="Profile" Binding="{Binding ProfileName}" Width="155" />
+                            <DataGridTextColumn Header="Filing Mode" Binding="{Binding AutoFileDisplay}" Width="210" />
+                            <DataGridTextColumn Header="Monitoring Depth" Binding="{Binding MonitoringDepthDisplay}" Width="155" />
+                            <DataGridTextColumn Header="Last Scan" Binding="{Binding LastScanDisplay}" Width="140" />
                         </DataGrid.Columns>
                     </DataGrid>
 
                     <!-- Selected Monitored Folder Settings -->
                     <Border x:Name="MonitoredEditCard" Grid.Row="2" Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0" IsEnabled="False">
-                        <WrapPanel VerticalAlignment="Center">
-                            <TextBlock Text="Edit Selected Folder:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
-                            <TextBlock Text="Profile:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                            <ComboBox x:Name="EditMonProfileCombo" Width="170" DisplayMemberPath="Name" Margin="0,0,12,0" Padding="6,4" />
-                            <TextBlock Text="Monitoring Depth:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                            <ComboBox x:Name="EditMonDepthCombo" Width="165" Margin="0,0,6,0" Padding="6,4"
-                                      SelectionChanged="EditMonDepthCombo_SelectionChanged">
-                                <ComboBoxItem Content="Root only" Tag="RootOnly" />
-                                <ComboBoxItem Content="Up to X levels deep" Tag="UpToLevels" />
-                                <ComboBoxItem Content="Entire folder tree" Tag="EntireTree" />
-                            </ComboBox>
-                            <TextBox x:Name="EditMonLevelsBox" Width="44" Text="1" Margin="0,0,12,0" Padding="4,4"
-                                     HorizontalContentAlignment="Center" Visibility="Collapsed" />
-                            <Button Content="Save Folder Settings" Style="{StaticResource PrimaryButtonStyle}"
-                                    Click="SaveMonitoredEditBtn_Click" />
-                        </WrapPanel>
+                        <StackPanel>
+                            <WrapPanel VerticalAlignment="Center">
+                                <TextBlock Text="Edit Selected Folder:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                <TextBlock Text="Profile:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <ComboBox x:Name="EditMonProfileCombo" Width="170" DisplayMemberPath="Name" Margin="0,0,12,0" Padding="6,4" />
+                                <TextBlock Text="Monitoring Depth:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <ComboBox x:Name="EditMonDepthCombo" Width="165" Margin="0,0,6,0" Padding="6,4"
+                                          SelectionChanged="EditMonDepthCombo_SelectionChanged">
+                                    <ComboBoxItem Content="Root only" Tag="RootOnly" />
+                                    <ComboBoxItem Content="Up to X levels deep" Tag="UpToLevels" />
+                                    <ComboBoxItem Content="Entire folder tree" Tag="EntireTree" />
+                                </ComboBox>
+                                <TextBox x:Name="EditMonLevelsBox" Width="44" Text="1" Margin="0,0,12,0" Padding="4,4"
+                                         HorizontalContentAlignment="Center" Visibility="Collapsed" />
+                                <Button Content="Save Folder Settings" Style="{StaticResource PrimaryButtonStyle}"
+                                        Click="SaveMonitoredEditBtn_Click" />
+                            </WrapPanel>
+
+                            <WrapPanel VerticalAlignment="Center" Margin="0,10,0,0">
+                                <CheckBox x:Name="EditMonAutoFileCheck" Content="Auto-file newly arriving files"
+                                          FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0"
+                                          Checked="EditMonAutoFileCheck_Changed" Unchecked="EditMonAutoFileCheck_Changed"
+                                          ToolTip="Automatically move newly arriving files matching an existing destination above the confidence threshold; uncertain matches, proposed new folders, and conflicts go to the Filing Queue" />
+                                <StackPanel x:Name="EditMonAutoFileOptionsPanel" Orientation="Horizontal" VerticalAlignment="Center" IsEnabled="False">
+                                    <TextBlock Text="Min confidence:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                    <Slider x:Name="EditMonAutoFileSlider" Width="120" Minimum="50" Maximum="99" Value="75"
+                                            TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                            ValueChanged="EditMonAutoFileSlider_ValueChanged" />
+                                    <TextBlock x:Name="EditMonAutoFileScoreText" Text="75%" FontWeight="SemiBold" Width="36"
+                                               VerticalAlignment="Center" Margin="6,0,14,0" />
+                                    <CheckBox x:Name="EditMonAutoFileRenameCheck" Content="Rename with top suggestion"
+                                              IsChecked="True" VerticalAlignment="Center"
+                                              ToolTip="When checked, renames auto-filed items using the top suggested filename (if enabled by the profile). When unchecked, keeps the original filename." />
+                                </StackPanel>
+                            </WrapPanel>
+                        </StackPanel>
                     </Border>
                 </Grid>
             </TabItem>
@@ -868,8 +889,12 @@
                                           Margin="0,0,0,8"
                                           Checked="StartWithWindowsCheck_Changed" Unchecked="StartWithWindowsCheck_Changed" />
                                 <CheckBox x:Name="ShowTrayNotificationsCheck"
-                                          Content="Show Windows tray notifications when monitored folders queue new files needing a decision"
+                                          Content="Show Windows tray notifications when monitored folders need a decision or hit an auto-file conflict"
+                                          Margin="0,0,0,8"
                                           Checked="ShowTrayNotificationsCheck_Changed" Unchecked="ShowTrayNotificationsCheck_Changed" />
+                                <CheckBox x:Name="ShowAutoFileNotificationsCheck"
+                                          Content="Show Windows tray notifications when monitored folders auto-file arriving files"
+                                          Checked="ShowAutoFileNotificationsCheck_Changed" Unchecked="ShowAutoFileNotificationsCheck_Changed" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

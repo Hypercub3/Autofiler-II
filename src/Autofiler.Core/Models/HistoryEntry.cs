@@ -11,6 +11,7 @@ public sealed class MoveRecord
     public string Summary => ActionType switch
     {
         HistoryActionType.Filed => $"Filed from {FromPath} -> {ToPath}",
+        HistoryActionType.AutoFiled => $"Auto-filed from {FromPath} -> {ToPath}",
         HistoryActionType.KeptInPlace => $"Reviewed in place at {ToPath}",
         HistoryActionType.Corrected => $"Moved (correction) from {FromPath} -> {ToPath}",
         HistoryActionType.Undone => $"Undid move: restored {FromPath} -> {ToPath}",
@@ -44,6 +45,7 @@ public sealed class HistoryEntry
     public string LastActionDisplay => LastActionType switch
     {
         HistoryActionType.Filed => "Filed",
+        HistoryActionType.AutoFiled => "Auto-filed",
         HistoryActionType.KeptInPlace => "Kept in place",
         HistoryActionType.Corrected => "Corrected",
         HistoryActionType.Undone => "Undone",
@@ -73,6 +75,7 @@ public sealed class FilingOutcome
     public string? DestinationPath { get; set; }
     public bool Succeeded { get; set; }
     public bool IsSourceMissing { get; set; }
+    public bool IsDestinationConflict { get; set; }
     public string Message { get; set; } = string.Empty;
     public HistoryEntry? HistoryEntry { get; set; }
 }

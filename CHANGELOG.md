@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Monitored Folder Auto-Filing**: Opt-in per-folder auto-filing for newly arriving files (`AutoFileEnabled`), configurable in both the **Monitor Folder** setup dialog and the **Monitored Folders** edit panel, with a live **Filing Mode** column (`Queue for review` vs `Auto-file (≥X%, rename/keep name)`).
+  - Restricts auto-filing strictly to **existing destination folders** meeting both the per-folder minimum confidence threshold (default `75%`, adjustable `50–99%`) and the profile's clear-match margin (`ClearMatchMinMargin`); uncertain matches, below-threshold matches, and proposed new folders always fall back to the Filing Queue for review.
+  - Triggers **only on newly arriving monitored files**—existing files scanned during folder setup (*Review existing files*) or on-demand manual scans always go to the Filing Queue for review.
+  - Per-folder filename control (`AutoFileRenameWithSuggestion`) to either rename using the top suggested filename (when enabled by the profile) or keep the original filename.
+  - Non-destructive conflict handling: if a file with the same name already exists at the destination, both files are preserved and the arriving item remains in the Filing Queue with a clear conflict error banner (`Auto-file skipped...`) that clears automatically when renamed or reassigned.
+  - Dedicated `Auto-filed` history action (`HistoryActionType.AutoFiled`) searchable in **History & Undo** and fully supported by single and batch **Undo** (with self-move suppression so undoing an auto-filed file back into an active auto-file folder does not re-queue or re-auto-file it).
+  - Separate **Auto-file tray notifications** toggle (`ShowAutoFileNotifications`) in **Settings**, clicking an auto-filed toast opens **History & Undo** directly, conflict alerts open the **Filing Queue**, and the System Tray monitored folders menu shows `[Running • Auto]` / `[Paused • Auto]` indicators.
 - Detailed context menu reference documentation (`docs/CONTEXT_MENU_REFERENCE.md`) covering the Filing Queue right-click menu (dynamic labels, visibility/enabling rules, multi-select behavior, submenus, Batch Rename rules, and troubleshooting matrix) plus History, System Tray, and Windows File Explorer context menus.
 - Git repository configuration (`.gitignore` and `.gitattributes`) for .NET/WPF builds, release packages, and consistent line endings.
 - Assembly version and product metadata (`0.1.0`, `Autofiler II`) in `Autofiler.App` and `Autofiler.Core` project files, plus self-contained Windows x64 release packaging instructions in `README.md`.

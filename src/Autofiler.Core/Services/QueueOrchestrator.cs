@@ -28,6 +28,25 @@ public sealed class MonitoredItemQueuedEventArgs : EventArgs
     }
 }
 
+public sealed class MonitoredItemAutoFiledEventArgs : EventArgs
+{
+    public MonitoredFolder MonitoredFolder { get; }
+    public FilingOutcome Outcome { get; }
+    public double ConfidenceScore { get; }
+
+    public int ConfidencePercent => (int)Math.Round(Math.Clamp(ConfidenceScore, 0.0, 1.0) * 100);
+
+    public MonitoredItemAutoFiledEventArgs(
+        MonitoredFolder monitoredFolder,
+        FilingOutcome outcome,
+        double confidenceScore)
+    {
+        MonitoredFolder = monitoredFolder;
+        Outcome = outcome;
+        ConfidenceScore = confidenceScore;
+    }
+}
+
 public sealed class QueueOrchestrator : IDisposable
 {
     private readonly AutofilerDatabase _db;
@@ -48,6 +67,7 @@ public sealed class QueueOrchestrator : IDisposable
     public event EventHandler? HistoryChanged;
     public event EventHandler? MonitoredFoldersChanged;
     public event EventHandler<MonitoredItemQueuedEventArgs>? MonitoredItemQueued;
+    public event EventHandler<MonitoredItemAutoFiledEventArgs>? MonitoredItemAutoFiled;
 
     public QueueOrchestrator(
         AutofilerDatabase db,
@@ -224,6 +244,9 @@ public sealed class QueueOrchestrator : IDisposable
         bool reviewExistingFiles,
         DepthMode scanDepthMode,
         int scanDepthLevels,
+        bool autoFileEnabled = false,
+        double autoFileMinScore = 0.75,
+        bool autoFileRenameWithSuggestion = true,
         CancellationToken ct = default)
     {
         var normRoot = AutofilerDatabase.NormalizePath(rootPath);
@@ -235,6 +258,9 @@ public sealed class QueueOrchestrator : IDisposable
         folder.MonitoringDepthMode = monitorDepthMode;
         folder.MonitoringDepthLevels = Math.Max(0, monitorDepthLevels);
         folder.ReviewExistingOnSetup = reviewExistingFiles;
+        folder.AutoFileEnabled = autoFileEnabled;
+        folder.AutoFileMinScore = Math.Clamp(autoFileMinScore, 0.50, 0.99);
+        folder.AutoFileRenameWithSuggestion = autoFileRenameWithSuggestion;
         folder.IsPaused = false;
 
         _db.SaveMonitoredFolder(folder);
@@ -291,6 +317,7 @@ public sealed class QueueOrchestrator : IDisposable
 
     public void UpdateMonitoredFolder(MonitoredFolder updated)
     {
+        updated.AutoFileMinScore = Math.Clamp(updated.AutoFileMinScore, 0.50, 0.99);
         _db.SaveMonitoredFolder(updated);
         _monitor.StartOrUpdateFolder(updated);
         MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
@@ -563,6 +590,8 @@ public sealed class QueueOrchestrator : IDisposable
 
         // Changing filename NEVER alters the destination choice!
         item.PlannedFileName = FilenameSanitizer.SanitizeSuggestedFileName(newFileName, item.OriginalFileName);
+        if (item.HasAutoFileConflictError)
+            item.AnalysisError = null;
         item.RecalculateStatus();
         _db.SaveQueueItem(item);
         QueueChanged?.Invoke(this, EventArgs.Empty);
@@ -575,6 +604,8 @@ public sealed class QueueOrchestrator : IDisposable
         if (item is null) return null;
 
         item.PlannedFileName = item.OriginalFileName;
+        if (item.HasAutoFileConflictError)
+            item.AnalysisError = null;
         item.RecalculateStatus();
         _db.SaveQueueItem(item);
         QueueChanged?.Invoke(this, EventArgs.Empty);
@@ -822,6 +853,8 @@ public sealed class QueueOrchestrator : IDisposable
         foreach (var item in items)
         {
             item.PlannedFileName = item.OriginalFileName;
+            if (item.HasAutoFileConflictError)
+                item.AnalysisError = null;
             item.RecalculateStatus();
             _db.SaveQueueItem(item);
         }
@@ -845,6 +878,8 @@ public sealed class QueueOrchestrator : IDisposable
 
             var sanitized = FilenameSanitizer.SanitizeSuggestedFileName(topName, item.OriginalFileName);
             item.PlannedFileName = sanitized;
+            if (item.HasAutoFileConflictError)
+                item.AnalysisError = null;
             item.RecalculateStatus();
             _db.SaveQueueItem(item);
             updated++;
@@ -884,6 +919,8 @@ public sealed class QueueOrchestrator : IDisposable
                 continue;
 
             item.PlannedFileName = nextName;
+            if (item.HasAutoFileConflictError)
+                item.AnalysisError = null;
             item.RecalculateStatus();
             _db.SaveQueueItem(item);
             updated++;
@@ -1197,6 +1234,44 @@ public sealed class QueueOrchestrator : IDisposable
         return item;
     }
 
+    public static (bool Eligible, double TopScore, string? SkipReason) EvaluateAutoFileEligibility(
+        QueueItem item,
+        MonitoredFolder folder,
+        FilingProfile profile)
+    {
+        if (!folder.AutoFileEnabled)
+            return (false, 0.0, "Auto-filing is disabled for this folder.");
+
+        if (item.IsDeferred || item.IsManualDestinationSelection || item.IsKeepInPlace)
+            return (false, 0.0, "Item has an existing manual or deferred state.");
+
+        if (!string.IsNullOrWhiteSpace(item.AnalysisError))
+            return (false, 0.0, item.AnalysisError);
+
+        if (item.DestinationCandidates.Count == 0)
+            return (false, 0.0, "No destination candidates were found.");
+
+        var top = item.DestinationCandidates[0];
+        if (!top.IsExistingFolder)
+            return (false, top.Score, "Proposed new folders are never auto-created.");
+
+        if (string.IsNullOrWhiteSpace(top.FolderPath) || !Directory.Exists(top.FolderPath))
+            return (false, top.Score, "Top destination folder does not exist on disk.");
+
+        var secondExisting = item.DestinationCandidates
+            .Skip(1)
+            .FirstOrDefault(c => c.IsExistingFolder);
+        double margin = secondExisting is null ? 1.0 : top.Score - secondExisting.Score;
+        if (margin < profile.ClearMatchMinMargin)
+            return (false, top.Score, "Top match is too close to an alternative folder.");
+
+        double minScore = Math.Clamp(folder.AutoFileMinScore, 0.50, 0.99);
+        if (top.Score < minScore)
+            return (false, top.Score, $"Top match ({top.ScorePercent}%) is below the {folder.AutoFileMinScorePercent}% auto-file threshold.");
+
+        return (true, top.Score, null);
+    }
+
     private async void OnMonitorFileArrived(object? sender, FileArrivedEventArgs e)
     {
         await _arrivalLock.WaitAsync();
@@ -1229,6 +1304,66 @@ public sealed class QueueOrchestrator : IDisposable
                 _db.DeleteQueueItem(queuedItem.Id);
                 QueueChanged?.Invoke(this, EventArgs.Empty);
                 return;
+            }
+
+            if (queuedItem is not null && latestFolder.AutoFileEnabled)
+            {
+                var (eligible, topScore, _) = EvaluateAutoFileEligibility(queuedItem, latestFolder, profile);
+                if (eligible)
+                {
+                    var top = queuedItem.DestinationCandidates[0];
+                    queuedItem.PlannedDestinationFolder = AutofilerDatabase.NormalizePath(top.FolderPath);
+                    queuedItem.IsProposedNewFolderSelected = false;
+                    queuedItem.IsProposedNewFolderAccepted = false;
+
+                    if (!latestFolder.AutoFileRenameWithSuggestion)
+                        queuedItem.PlannedFileName = queuedItem.OriginalFileName;
+
+                    queuedItem.RecalculateStatus();
+
+                    var outcome = _execution.FileSingleItem(
+                        queuedItem,
+                        batchId: null,
+                        isAutoFiled: true,
+                        autoFileScore: topScore);
+
+                    if (outcome.Succeeded)
+                    {
+                        QueueChanged?.Invoke(this, EventArgs.Empty);
+                        HistoryChanged?.Invoke(this, EventArgs.Empty);
+                        MonitoredItemAutoFiled?.Invoke(
+                            this,
+                            new MonitoredItemAutoFiledEventArgs(latestFolder, outcome, topScore));
+                        return;
+                    }
+
+                    if (outcome.IsSourceMissing)
+                    {
+                        _db.DeleteQueueItem(queuedItem.Id);
+                        QueueChanged?.Invoke(this, EventArgs.Empty);
+                        return;
+                    }
+
+                    queuedItem.AnalysisError = outcome.IsDestinationConflict
+                        ? $"{QueueItem.AutoFileConflictPrefix} — a file already exists at {outcome.DestinationPath}. Rename the file or choose another destination to file."
+                        : $"{QueueItem.AutoFileConflictPrefix} — {outcome.Message}";
+                    queuedItem.Status = QueueItemStatus.Error;
+                    queuedItem.StatusMessage = outcome.IsDestinationConflict
+                        ? "Auto-file conflict — destination file already exists"
+                        : "Auto-file failed — review in queue";
+                    _db.SaveQueueItem(queuedItem);
+
+                    QueueChanged?.Invoke(this, EventArgs.Empty);
+                    MonitoredItemQueued?.Invoke(this, new MonitoredItemQueuedEventArgs(latestFolder, queuedItem));
+                    return;
+                }
+
+                if (queuedItem.Status == QueueItemStatus.Ready)
+                {
+                    int topPercent = (int)Math.Round(Math.Clamp(topScore, 0.0, 1.0) * 100);
+                    queuedItem.StatusMessage = $"Ready ({topPercent}% — below {latestFolder.AutoFileMinScorePercent}% auto-file threshold)";
+                    _db.SaveQueueItem(queuedItem);
+                }
             }
 
             QueueChanged?.Invoke(this, EventArgs.Empty);

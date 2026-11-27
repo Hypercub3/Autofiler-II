@@ -316,7 +316,7 @@ Right-clicking a row in the **History & Undo** table provides:
 Right-clicking the **Autofiler II** icon in the Windows system tray rebuilds dynamically on open:
 - **Open Filing Queue** *(bold)*: Shows live queue and decision counts (e.g., `Open Filing Queue (4 queued, 2 need decision)`) and restores/focuses the main window.
 - **Pause All Monitored Folders** / **Resume All Monitored Folders**: Shown dynamically whenever at least one monitored folder is running or paused, respectively.
-- **Monitored Folders list**: Displays each configured root folder as `[Running] Pause "<folder>"` or `[Paused] Resume "<folder>"` (full path in tooltip); clicking toggles that folder's monitoring state.
+- **Monitored Folders list**: Displays each configured root folder as `[Running] Pause "<folder>"` or `[Paused] Resume "<folder>"` (or `[Running • Auto]` / `[Paused • Auto]` when auto-filing is enabled, with full path and filing mode in the tooltip); clicking toggles that folder's monitoring state.
 - **Exit Autofiler II**: Cleanly shuts down the application and stops background monitoring.
 
 ### Windows File Explorer Context Menu

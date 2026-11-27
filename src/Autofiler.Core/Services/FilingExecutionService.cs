@@ -26,7 +26,11 @@ public sealed class FilingExecutionService
         return batch;
     }
 
-    public FilingOutcome FileSingleItem(QueueItem item, string? batchId = null)
+    public FilingOutcome FileSingleItem(
+        QueueItem item,
+        string? batchId = null,
+        bool isAutoFiled = false,
+        double? autoFileScore = null)
     {
         item.RecalculateStatus();
         if (!item.IsReadyToFile)
@@ -82,6 +86,7 @@ public sealed class FilingExecutionService
                     SourcePath = normSource,
                     DestinationPath = normTarget,
                     Succeeded = false,
+                    IsDestinationConflict = true,
                     Message = $"Destination already exists and was preserved: {normTarget}"
                 };
             }
@@ -94,6 +99,7 @@ public sealed class FilingExecutionService
 
                 _selfMoves.RegisterExpectedPath(normTarget);
                 File.Move(normSource, normTarget, overwrite: false);
+                _selfMoves.RegisterExpectedPath(normTarget);
             }
             catch (Exception ex)
             {
@@ -108,9 +114,22 @@ public sealed class FilingExecutionService
             }
         }
 
-        var actionType = (item.IsKeepInPlace && isSamePath)
+        var actionType = isSamePath
             ? HistoryActionType.KeptInPlace
-            : HistoryActionType.Filed;
+            : isAutoFiled
+                ? HistoryActionType.AutoFiled
+                : HistoryActionType.Filed;
+
+        string moveNote = actionType switch
+        {
+            HistoryActionType.KeptInPlace => isAutoFiled
+                ? "Already in target destination (auto-verified by monitored folder)"
+                : "Marked reviewed in current location",
+            HistoryActionType.AutoFiled => autoFileScore.HasValue
+                ? $"Auto-filed by monitored folder ({(int)Math.Round(Math.Clamp(autoFileScore.Value, 0.0, 1.0) * 100)}% confidence)"
+                : "Auto-filed by monitored folder",
+            _ => "Filed from queue"
+        };
 
         HistoryEntry history;
         if (!string.IsNullOrWhiteSpace(item.HistoryEntryId) && _db.GetHistoryEntry(item.HistoryEntryId) is { } existingHistory)
@@ -153,9 +172,7 @@ public sealed class FilingExecutionService
                         FromPath = normSource,
                         ToPath = normTarget,
                         ActionType = actionType,
-                        Note = actionType == HistoryActionType.KeptInPlace
-                            ? "Marked reviewed in current location"
-                            : "Filed from queue"
+                        Note = moveNote
                     }
                 }
             };
@@ -171,9 +188,12 @@ public sealed class FilingExecutionService
             SourcePath = normSource,
             DestinationPath = normTarget,
             Succeeded = true,
-            Message = actionType == HistoryActionType.KeptInPlace
-                ? $"Marked reviewed in place: {normTarget}"
-                : $"Filed to {normTarget}",
+            Message = actionType switch
+            {
+                HistoryActionType.KeptInPlace => $"Marked reviewed in place: {normTarget}",
+                HistoryActionType.AutoFiled => $"Auto-filed to {normTarget}",
+                _ => $"Filed to {normTarget}"
+            },
             HistoryEntry = history
         };
     }
@@ -227,6 +247,7 @@ public sealed class FilingExecutionService
 
             _selfMoves.RegisterExpectedPath(targetPath);
             File.Move(currentPath, targetPath, overwrite: false);
+            _selfMoves.RegisterExpectedPath(targetPath);
         }
         catch (Exception ex)
         {
@@ -335,6 +356,7 @@ public sealed class FilingExecutionService
 
             _selfMoves.RegisterExpectedPath(preview.RestorePath);
             File.Move(preview.CurrentPath, preview.RestorePath, overwrite: false);
+            _selfMoves.RegisterExpectedPath(preview.RestorePath);
         }
         catch (Exception ex)
         {
@@ -356,7 +378,9 @@ public sealed class FilingExecutionService
             FromPath = preview.CurrentPath,
             ToPath = preview.RestorePath,
             ActionType = HistoryActionType.Undone,
-            Note = $"Undid {preview.ActionBeingUndone.ToString().ToLowerInvariant()} move"
+            Note = preview.ActionBeingUndone == HistoryActionType.AutoFiled
+                ? "Undid auto-filed move"
+                : $"Undid {preview.ActionBeingUndone.ToString().ToLowerInvariant()} move"
         });
         _db.SaveHistoryEntry(entry);
 
@@ -375,7 +399,7 @@ public sealed class FilingExecutionService
         var stack = new Stack<MoveRecord>();
         foreach (var rec in entry.MoveChain)
         {
-            if (rec.ActionType is HistoryActionType.Filed or HistoryActionType.Corrected)
+            if (rec.ActionType is HistoryActionType.Filed or HistoryActionType.AutoFiled or HistoryActionType.Corrected)
             {
                 if (!string.Equals(rec.FromPath, rec.ToPath, StringComparison.OrdinalIgnoreCase))
                     stack.Push(rec);

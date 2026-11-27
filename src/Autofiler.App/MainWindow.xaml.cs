@@ -53,6 +53,13 @@ public partial class MainWindow : Window
         _orchestrator.QueueChanged += (_, _) => Dispatcher.Invoke(RefreshQueue);
         _orchestrator.HistoryChanged += (_, _) => Dispatcher.Invoke(RefreshHistory);
         _orchestrator.MonitoredFoldersChanged += (_, _) => Dispatcher.Invoke(RefreshMonitoredFolders);
+        _orchestrator.MonitoredItemAutoFiled += (_, e) => Dispatcher.Invoke(() =>
+        {
+            var fileName = Path.GetFileName(e.Outcome.DestinationPath ?? e.Outcome.SourcePath);
+            var destDir = Path.GetDirectoryName(e.Outcome.DestinationPath ?? string.Empty);
+            var destLeaf = string.IsNullOrWhiteSpace(destDir) ? string.Empty : Path.GetFileName(destDir);
+            SetStatus($"Auto-filed \"{fileName}\" -> {(string.IsNullOrWhiteSpace(destLeaf) ? destDir : destLeaf)} ({e.ConfidencePercent}%).");
+        });
 
         Loaded += (_, _) =>
         {
@@ -68,6 +75,11 @@ public partial class MainWindow : Window
     public void SelectQueueTab()
     {
         MainTabs.SelectedIndex = 0;
+    }
+
+    public void SelectHistoryTab()
+    {
+        MainTabs.SelectedIndex = 2;
     }
 
     private void RestoreWindowLayout()
@@ -1143,16 +1155,23 @@ public partial class MainWindow : Window
                 dlg.MonitoringDepthLevels,
                 dlg.ReviewExistingFiles,
                 dlg.ScanDepthMode,
-                dlg.ScanDepthLevels);
+                dlg.ScanDepthLevels,
+                dlg.AutoFileEnabled,
+                dlg.AutoFileMinScore,
+                dlg.AutoFileRenameWithSuggestion);
+
+            var modeSuffix = folder.AutoFileEnabled
+                ? $" • {folder.AutoFileDisplay}"
+                : string.Empty;
 
             if (dlg.ReviewExistingFiles)
             {
                 SelectQueueTab();
-                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}). Queued {queued.Count} existing file(s).");
+                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}). Queued {queued.Count} existing file(s) for review.");
             }
             else
             {
-                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}) for future arrivals.");
+                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}) for future arrivals.");
             }
         }
         catch (Exception ex)
@@ -1635,27 +1654,54 @@ public partial class MainWindow : Window
             return;
         }
 
-        MonitoredEditCard.IsEnabled = true;
-        var profiles = EditMonProfileCombo.ItemsSource as List<FilingProfile>;
-        EditMonProfileCombo.SelectedItem = profiles?.FirstOrDefault(p => p.Id == folder.ProfileId);
-
-        EditMonDepthCombo.SelectedIndex = folder.MonitoringDepthMode switch
+        _suppressEvents = true;
+        try
         {
-            DepthMode.RootOnly => 0,
-            DepthMode.UpToLevels => 1,
-            DepthMode.EntireTree => 2,
-            _ => 0
-        };
-        EditMonLevelsBox.Text = folder.MonitoringDepthLevels.ToString();
-        EditMonLevelsBox.Visibility = folder.MonitoringDepthMode == DepthMode.UpToLevels
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+            MonitoredEditCard.IsEnabled = true;
+            var profiles = EditMonProfileCombo.ItemsSource as List<FilingProfile>;
+            EditMonProfileCombo.SelectedItem = profiles?.FirstOrDefault(p => p.Id == folder.ProfileId);
+
+            EditMonDepthCombo.SelectedIndex = folder.MonitoringDepthMode switch
+            {
+                DepthMode.RootOnly => 0,
+                DepthMode.UpToLevels => 1,
+                DepthMode.EntireTree => 2,
+                _ => 0
+            };
+            EditMonLevelsBox.Text = folder.MonitoringDepthLevels.ToString();
+            EditMonLevelsBox.Visibility = folder.MonitoringDepthMode == DepthMode.UpToLevels
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+            EditMonAutoFileCheck.IsChecked = folder.AutoFileEnabled;
+            int pct = Math.Clamp(folder.AutoFileMinScorePercent, 50, 99);
+            EditMonAutoFileSlider.Value = pct;
+            EditMonAutoFileScoreText.Text = $"{pct}%";
+            EditMonAutoFileRenameCheck.IsChecked = folder.AutoFileRenameWithSuggestion;
+            EditMonAutoFileOptionsPanel.IsEnabled = folder.AutoFileEnabled;
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
     }
 
     private void EditMonDepthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (EditMonLevelsBox is null) return;
         EditMonLevelsBox.Visibility = EditMonDepthCombo.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void EditMonAutoFileCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (EditMonAutoFileOptionsPanel is null) return;
+        EditMonAutoFileOptionsPanel.IsEnabled = EditMonAutoFileCheck.IsChecked == true;
+    }
+
+    private void EditMonAutoFileSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (EditMonAutoFileScoreText is null) return;
+        EditMonAutoFileScoreText.Text = $"{(int)Math.Round(EditMonAutoFileSlider.Value)}%";
     }
 
     private void SaveMonitoredEditBtn_Click(object sender, RoutedEventArgs e)
@@ -1676,8 +1722,12 @@ public partial class MainWindow : Window
         if (int.TryParse(EditMonLevelsBox.Text, out int lv) && lv >= 0)
             folder.MonitoringDepthLevels = lv;
 
+        folder.AutoFileEnabled = EditMonAutoFileCheck.IsChecked == true;
+        folder.AutoFileMinScore = Math.Clamp(Math.Round(EditMonAutoFileSlider.Value) / 100.0, 0.50, 0.99);
+        folder.AutoFileRenameWithSuggestion = EditMonAutoFileRenameCheck.IsChecked == true;
+
         _orchestrator.UpdateMonitoredFolder(folder);
-        SetStatus($"Updated monitoring settings for {folder.RootPath} ({folder.MonitoringDepthDisplay}).");
+        SetStatus($"Updated monitoring settings for {folder.RootPath} ({folder.MonitoringDepthDisplay} • {folder.AutoFileDisplay}).");
     }
 
     private void TogglePauseMonitoredBtn_Click(object sender, RoutedEventArgs e)
@@ -2730,6 +2780,7 @@ public partial class MainWindow : Window
         MinimizeToTrayCheck.IsChecked = settings.MinimizeToTrayOnClose;
         StartWithWindowsCheck.IsChecked = _startupService.IsRegistered();
         ShowTrayNotificationsCheck.IsChecked = settings.ShowTrayNotifications;
+        ShowAutoFileNotificationsCheck.IsChecked = settings.ShowAutoFileNotifications;
 
         SetKeyStatusLabel(OpenAiKeyStatus, AiProviderType.OpenAI);
         SetKeyStatusLabel(GoogleKeyStatus, AiProviderType.Google);
@@ -2857,8 +2908,19 @@ public partial class MainWindow : Window
         settings.ShowTrayNotifications = ShowTrayNotificationsCheck.IsChecked == true;
         _orchestrator.Database.SaveSettings(settings);
         SetStatus(settings.ShowTrayNotifications
-            ? "Enabled tray notifications for monitored arrivals needing a decision."
-            : "Disabled tray notifications.");
+            ? "Enabled tray notifications for decisions needed and auto-file conflicts."
+            : "Disabled decision/conflict tray notifications.");
+    }
+
+    private void ShowAutoFileNotificationsCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        var settings = _orchestrator.Database.GetSettings();
+        settings.ShowAutoFileNotifications = ShowAutoFileNotificationsCheck.IsChecked == true;
+        _orchestrator.Database.SaveSettings(settings);
+        SetStatus(settings.ShowAutoFileNotifications
+            ? "Enabled tray notifications when monitored folders auto-file arrivals."
+            : "Disabled auto-file tray notifications.");
     }
 
     private void SetStatus(string text)
@@ -2975,6 +3037,7 @@ public partial class MainWindow : Window
         public string Id => Folder.Id;
         public string RootPath => Folder.RootPath;
         public string ProfileName { get; }
+        public string AutoFileDisplay => Folder.AutoFileDisplay;
         public string MonitoringDepthDisplay => Folder.MonitoringDepthDisplay;
         public string StateDisplay => Folder.StateDisplay;
         public string LastScanDisplay => Folder.LastScanAt.HasValue

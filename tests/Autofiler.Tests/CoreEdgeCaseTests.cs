@@ -809,4 +809,354 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.Empty(orch.GetHistoryEntries());
         Assert.True(File.Exists(destPath)); // File on disk untouched
     }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> predicate, int timeoutMs = 6000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (predicate()) return true;
+            await Task.Delay(100);
+        }
+        return predicate();
+    }
+
+    [Fact]
+    public async Task AutoFile_HighConfidenceExistingFolder_AutoFilesWithSuggestedName_AndRecordsHistory()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_basic.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoRoot")).FullName;
+        var roofDir = Directory.CreateDirectory(Path.Combine(root, "House", "Repairs", "Roof")).FullName;
+        var taxDir = Directory.CreateDirectory(Path.Combine(root, "Finance", "Taxes")).FullName;
+        File.WriteAllText(Path.Combine(roofDir, "Acme Roofing estimate.pdf"), "stored");
+        File.WriteAllText(Path.Combine(taxDir, "2025 W2 tax return.pdf"), "stored");
+
+        var profile = orch.GetActiveProfile();
+        MonitoredItemAutoFiledEventArgs? autoFiledEvent = null;
+        orch.MonitoredItemAutoFiled += (_, e) => autoFiledEvent = e;
+
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.70,
+            autoFileRenameWithSuggestion: true);
+
+        var incoming = Path.Combine(root, "scan_001.txt");
+        File.WriteAllText(incoming, "Invoice from Acme Roofing for roof shingle repair and flashing.");
+
+        Assert.True(await WaitUntilAsync(() => autoFiledEvent is not null));
+        Assert.False(File.Exists(incoming));
+        Assert.Empty(orch.GetQueueItems());
+
+        Assert.NotNull(autoFiledEvent);
+        Assert.True(autoFiledEvent!.Outcome.Succeeded);
+        Assert.Equal(roofDir, Path.GetDirectoryName(autoFiledEvent.Outcome.DestinationPath!));
+        Assert.True(File.Exists(autoFiledEvent.Outcome.DestinationPath!));
+        Assert.NotEqual("scan_001.txt", Path.GetFileName(autoFiledEvent.Outcome.DestinationPath!));
+        Assert.EndsWith(".txt", autoFiledEvent.Outcome.DestinationPath!);
+
+        var history = orch.GetHistoryEntries();
+        Assert.Single(history);
+        Assert.Equal(HistoryActionType.AutoFiled, history[0].LastActionType);
+        Assert.Equal("Auto-filed", history[0].LastActionDisplay);
+        Assert.Contains("Auto-filed", history[0].MoveChain[0].Note);
+    }
+
+    [Fact]
+    public async Task AutoFile_KeepOriginalFilenameOption_PreservesOriginalName()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_keepname.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoKeepNameRoot")).FullName;
+        var taxDir = Directory.CreateDirectory(Path.Combine(root, "Finance", "Taxes")).FullName;
+        File.WriteAllText(Path.Combine(taxDir, "2025 W2 tax return.pdf"), "stored");
+
+        var profile = orch.GetActiveProfile();
+        Assert.True(profile.SuggestFilenames);
+
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.70,
+            autoFileRenameWithSuggestion: false);
+
+        var incoming = Path.Combine(root, "raw_scan_42.txt");
+        File.WriteAllText(incoming, "Federal W2 tax return filing statement and deductions.");
+
+        var expectedDest = Path.Combine(taxDir, "raw_scan_42.txt");
+        Assert.True(await WaitUntilAsync(() => File.Exists(expectedDest)));
+        Assert.False(File.Exists(incoming));
+        Assert.Empty(orch.GetQueueItems());
+
+        var history = orch.GetHistoryEntries();
+        Assert.Single(history);
+        Assert.Equal(HistoryActionType.AutoFiled, history[0].LastActionType);
+        Assert.Equal("raw_scan_42.txt", history[0].CurrentFileName);
+    }
+
+    [Fact]
+    public async Task AutoFile_BelowThreshold_UncertainTie_AndProposedNewFolder_FallBackToQueue()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_fallback.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoFallbackRoot")).FullName;
+        var travelDir = Directory.CreateDirectory(Path.Combine(root, "Personal", "Travel")).FullName;
+        var utilitiesDir = Directory.CreateDirectory(Path.Combine(root, "House", "Utilities")).FullName;
+        File.WriteAllText(Path.Combine(travelDir, "Delta flight itinerary.pdf"), "stored");
+        File.WriteAllText(Path.Combine(utilitiesDir, "Pacific Gas electric bill.pdf"), "stored");
+
+        var profile = orch.GetActiveProfile();
+
+        // Set a very high auto-file threshold (99%) so clear matches below 99%, ties, and proposed new folders all queue
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.99,
+            autoFileRenameWithSuggestion: true);
+
+        // 1. Clear match (below 99% threshold)
+        var belowThreshold = Path.Combine(root, "electric_note.txt");
+        File.WriteAllText(belowThreshold, "Pacific Gas electric bill summary.");
+
+        // 2. Uncertain tie
+        var tieFile = Path.Combine(root, "mixed_note.txt");
+        File.WriteAllText(tieFile, "Travel itinerary and electric utility summary.");
+
+        // 3. Novel topic -> proposes new folder
+        var novelFile = Path.Combine(root, "beekeeping_notes.txt");
+        File.WriteAllText(novelFile, "Beekeeping apiary hive inspection notes and honeycombs.");
+
+        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().Count == 3));
+
+        // None should have been auto-filed or moved
+        Assert.Empty(orch.GetHistoryEntries());
+        Assert.True(File.Exists(belowThreshold));
+        Assert.True(File.Exists(tieFile));
+        Assert.True(File.Exists(novelFile));
+
+        var items = orch.GetQueueItems();
+        var belowItem = items.Single(q => q.OriginalFileName == "electric_note.txt");
+        Assert.Equal(QueueItemStatus.Ready, belowItem.Status);
+        Assert.Contains("below 99% auto-file threshold", belowItem.StatusMessage);
+
+        var tieItem = items.Single(q => q.OriginalFileName == "mixed_note.txt");
+        Assert.Equal(QueueItemStatus.NeedsDecision, tieItem.Status);
+
+        var novelItem = items.Single(q => q.OriginalFileName == "beekeeping_notes.txt");
+        Assert.Equal(QueueItemStatus.NeedsDecision, novelItem.Status);
+        Assert.True(novelItem.DestinationCandidates[0].IsProposedNewFolder);
+        Assert.False(Directory.Exists(novelItem.DestinationCandidates[0].FolderPath));
+    }
+
+    [Fact]
+    public async Task AutoFile_InitialSetupReviewAndManualScan_NeverAutoFileExistingFiles()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_existing.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoExistingRoot")).FullName;
+        var roofDir = Directory.CreateDirectory(Path.Combine(root, "House", "Repairs", "Roof")).FullName;
+        File.WriteAllText(Path.Combine(roofDir, "Acme Roofing estimate.pdf"), "stored");
+
+        var existingFile = Path.Combine(root, "existing_roof_invoice.txt");
+        File.WriteAllText(existingFile, "Invoice from Acme Roofing for roof shingle repair and flashing.");
+
+        var profile = orch.GetActiveProfile();
+        var (folder, queuedOnSetup) = await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: true,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.60,
+            autoFileRenameWithSuggestion: true);
+
+        // Initial review must queue, never auto-file
+        Assert.Single(queuedOnSetup);
+        Assert.True(File.Exists(existingFile));
+        Assert.Empty(orch.GetHistoryEntries());
+
+        // Manual scan must also queue, never auto-file
+        var queuedOnManual = await orch.RunManualScanOnMonitoredFolderAsync(folder.Id, DepthMode.RootOnly, 0);
+        Assert.Single(queuedOnManual);
+        Assert.True(File.Exists(existingFile));
+        Assert.Empty(orch.GetHistoryEntries());
+    }
+
+    [Fact]
+    public async Task AutoFile_DestinationConflict_PreservesBothFiles_AndClearsErrorOnRename()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_conflict.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoConflictRoot")).FullName;
+        var taxDir = Directory.CreateDirectory(Path.Combine(root, "Finance", "Taxes")).FullName;
+        File.WriteAllText(Path.Combine(taxDir, "2025 W2 tax return.pdf"), "stored");
+
+        // Pre-occupy the exact target filename in Finance\Taxes
+        var occupiedDest = Path.Combine(taxDir, "w2_2025.txt");
+        File.WriteAllText(occupiedDest, "ORIGINAL DESTINATION CONTENT");
+
+        var profile = orch.GetActiveProfile();
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.70,
+            autoFileRenameWithSuggestion: false);
+
+        var incoming = Path.Combine(root, "w2_2025.txt");
+        File.WriteAllText(incoming, "Federal W2 tax return filing statement and deductions.");
+
+        Assert.True(await WaitUntilAsync(() => orch.GetQueueItems().Any(q => q.HasAutoFileConflictError)));
+
+        // Both files preserved untouched
+        Assert.True(File.Exists(incoming));
+        Assert.Equal("ORIGINAL DESTINATION CONTENT", File.ReadAllText(occupiedDest));
+        Assert.Empty(orch.GetHistoryEntries());
+
+        var conflictItem = orch.GetQueueItems().Single();
+        Assert.Equal(QueueItemStatus.Error, conflictItem.Status);
+        Assert.True(conflictItem.HasAutoFileConflictError);
+        Assert.False(conflictItem.IsReadyToFile);
+
+        // Renaming resolves the conflict error and transitions to Ready
+        var renamed = orch.SetPlannedFilename(conflictItem.Id, "w2_2025_copy.txt")!;
+        Assert.False(renamed.HasAutoFileConflictError);
+        Assert.Null(renamed.AnalysisError);
+        Assert.Equal(QueueItemStatus.Ready, renamed.Status);
+        Assert.True(renamed.IsReadyToFile);
+
+        var manualOutcome = orch.FileSingleItem(renamed.Id);
+        Assert.True(manualOutcome.Succeeded);
+        Assert.True(File.Exists(Path.Combine(taxDir, "w2_2025_copy.txt")));
+        Assert.Equal("ORIGINAL DESTINATION CONTENT", File.ReadAllText(occupiedDest));
+    }
+
+    [Fact]
+    public async Task AutoFile_UndoRestoresToMonitoredRoot_WithoutReTriggeringAutoFile()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_undo.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoUndoRoot")).FullName;
+        var roofDir = Directory.CreateDirectory(Path.Combine(root, "House", "Repairs", "Roof")).FullName;
+        File.WriteAllText(Path.Combine(roofDir, "Acme Roofing estimate.pdf"), "stored");
+
+        var profile = orch.GetActiveProfile();
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.RootOnly,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.70,
+            autoFileRenameWithSuggestion: false);
+
+        var incoming = Path.Combine(root, "roof_bill.txt");
+        File.WriteAllText(incoming, "Invoice from Acme Roofing for roof shingle repair and flashing.");
+
+        Assert.True(await WaitUntilAsync(() => orch.GetHistoryEntries().Count == 1));
+        var hist = orch.GetHistoryEntries().Single();
+        Assert.Equal(HistoryActionType.AutoFiled, hist.LastActionType);
+        Assert.False(File.Exists(incoming));
+
+        // Preview and execute Undo
+        var preview = orch.PreviewUndo(hist.Id);
+        Assert.True(preview.CanUndo);
+        Assert.Equal(incoming, preview.RestorePath);
+        Assert.Equal(HistoryActionType.AutoFiled, preview.ActionBeingUndone);
+
+        var undoOutcome = orch.UndoHistoryEntry(hist.Id);
+        Assert.True(undoOutcome.Succeeded);
+        Assert.True(File.Exists(incoming));
+        Assert.False(File.Exists(Path.Combine(roofDir, "roof_bill.txt")));
+
+        // Wait past debounce window to prove SelfMoveTracker suppresses re-queuing & re-auto-filing
+        await Task.Delay(700);
+        Assert.True(File.Exists(incoming));
+        Assert.Empty(orch.GetQueueItems());
+        Assert.Single(orch.GetHistoryEntries());
+        Assert.Equal(HistoryActionType.Undone, orch.Database.GetHistoryEntry(hist.Id)!.LastActionType);
+    }
+
+    [Fact]
+    public async Task AutoFile_EntireTreeMonitoring_PreventsSelfMoveRequeueLoop()
+    {
+        var dbPath = Path.Combine(_tempRoot, "autofile_tree.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "AutoTreeRoot")).FullName;
+        var roofDir = Directory.CreateDirectory(Path.Combine(root, "House", "Repairs", "Roof")).FullName;
+        File.WriteAllText(Path.Combine(roofDir, "Acme Roofing estimate.pdf"), "stored");
+
+        var profile = orch.GetActiveProfile();
+        int autoFileCount = 0;
+        orch.MonitoredItemAutoFiled += (_, _) => Interlocked.Increment(ref autoFileCount);
+
+        await orch.SetupMonitoredFolderAsync(
+            root,
+            profile.Id,
+            DepthMode.EntireTree,
+            0,
+            reviewExistingFiles: false,
+            DepthMode.RootOnly,
+            0,
+            autoFileEnabled: true,
+            autoFileMinScore: 0.70,
+            autoFileRenameWithSuggestion: false);
+
+        var incoming = Path.Combine(root, "tree_roof_bill.txt");
+        File.WriteAllText(incoming, "Invoice from Acme Roofing for roof shingle repair and flashing.");
+
+        var expectedDest = Path.Combine(roofDir, "tree_roof_bill.txt");
+        Assert.True(await WaitUntilAsync(() => File.Exists(expectedDest)));
+
+        // Wait past watcher debounce to ensure the move into the monitored subtree does not re-trigger
+        await Task.Delay(700);
+        Assert.Equal(1, autoFileCount);
+        Assert.Empty(orch.GetQueueItems());
+        Assert.Single(orch.GetHistoryEntries());
+        Assert.True(File.Exists(expectedDest));
+    }
 }
