@@ -38,14 +38,14 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 ## Requirements
 
 - Windows 10 or Windows 11 (64-bit)
-- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.1.0-win-x64/`)
+- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.0-win-x64/`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (only required for building from source)
 
 ## Getting Started
 
 ### Quick Launch
 
-Run **Launch Autofiler II** ([Launch Autofiler II.lnk](Launch%20Autofiler%20II.lnk), with the custom app icon) or [Launch Autofiler II.bat](Launch%20Autofiler%20II.bat) from the repository root. If the Release executable is not yet built, the launcher automatically builds `Autofiler.App` in `Release` mode and launches `AutofilerII.exe`.
+Run **[Autofiler II.exe](Autofiler%20II.exe)** (native Windows `.exe` launcher with the embedded app icon and no console window), **Launch Autofiler II** ([Launch Autofiler II.lnk](Launch%20Autofiler%20II.lnk)), or [Launch Autofiler II.bat](Launch%20Autofiler%20II.bat) from the repository root. If the Release executable is not yet built, the launcher automatically builds `Autofiler.App` in `Release` mode (or falls back to an existing `release/` package) and launches `AutofilerII.exe`, forwarding any CLI arguments (`--minimized`, `--organize`, or dropped file paths).
 
 ### Build and Run via CLI
 
@@ -57,7 +57,7 @@ dotnet build AutofilerII.sln -c Release
 dotnet run --project src/Autofiler.App/Autofiler.App.csproj
 
 # Publish a self-contained Windows x64 release (no .NET runtime required)
-dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.1.0-win-x64
+dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.0-win-x64
 ```
 
 ### Command-Line Options
@@ -69,20 +69,41 @@ dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --se
 
 ```text
 Autofiler II/
+├── Autofiler II.exe             # Native Windows .exe launcher with embedded app icon
 ├── AutofilerII.sln              # .NET solution file
 ├── Launch Autofiler II.bat      # Convenience build-and-launch script
 ├── Launch Autofiler II.lnk      # Windows launcher shortcut with custom app icon
 ├── README.md                    # Project documentation
 ├── CHANGELOG.md                 # Version and change history
 ├── AGENTS.md                    # Workspace automation rules for keeping docs updated
+├── SYNC.md                      # Portable repository sync and release workflow
 ├── docs/
-│   └── CONTEXT_MENU_REFERENCE.md # Detailed behavior reference for all context menus
+│   ├── README.md                # Documentation hub & quick task index
+│   ├── GETTING_STARTED.md       # Installation, CLI flags, AI setup & first cleanup walkthrough
+│   ├── USER_GUIDE.md            # Complete guide to all 5 tabs, dialogs, auto-filing & shortcuts
+│   ├── PROFILES_AND_AI_GUIDE.md # Profiles, wildcard exclusions, Prompt Library & AI/local engines
+│   ├── CONTEXT_MENU_REFERENCE.md # Detailed behavior reference for all context menus
+│   ├── ARCHITECTURE_AND_STORAGE.md # Architecture, concurrency/IPC, SQLite schema & developer guide
+│   └── TROUBLESHOOTING.md       # Common questions, auto-file diagnostics & database backup/reset
 ├── src/
 │   ├── Autofiler.App/           # WPF desktop UI, custom icon assets, dialogs, tray icon, single-instance bootstrap
-│   └── Autofiler.Core/          # Models, services, AI/local analysis, folder monitor, SQLite storage
+│   ├── Autofiler.Core/          # Models, services, AI/local analysis, folder monitor, SQLite storage
+│   └── Autofiler.Launcher/      # Source code for the root Autofiler II.exe Windows launcher
 └── tests/
     └── Autofiler.Tests/         # xUnit acceptance walkthrough, edge case, and model filtering tests
 ```
+
+## Documentation
+
+Full user and technical guides are available in the [`docs/`](docs/README.md) directory:
+
+- **[Documentation Hub](docs/README.md)** — Core safety principles and task-based navigation
+- **[Getting Started](docs/GETTING_STARTED.md)** — Requirements, launching, CLI flags, optional AI keys, and first cleanup walkthrough
+- **[User Guide](docs/USER_GUIDE.md)** — Filing Queue, cohort folder consolidation, batch rename, Monitored Folders, opt-in auto-filing, History & Undo, Settings, and keyboard shortcuts
+- **[Profiles, Prompt Library & AI Guide](docs/PROFILES_AND_AI_GUIDE.md)** — File-type presets, wildcard exclusions, privacy boundaries, cohort grouping modes, Prompt Library, cloud AI providers, and the offline Local Evidence Engine
+- **[Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)** — Complete item-by-item reference for Queue, History, System Tray, and File Explorer context menus
+- **[Architecture, Storage & Developer Guide](docs/ARCHITECTURE_AND_STORAGE.md)** — Component data flow, single-instance IPC & concurrency model, SQLite WAL schema, DPAPI security, `HKCU` registry footprint, and build/test/publish commands
+- **[Troubleshooting & FAQ](docs/TROUBLESHOOTING.md)** — Diagnostics for skipped files, queue statuses, auto-file fallbacks, AI errors, Windows 11 Explorer menus, and database backup/reset
 
 ## Storage & Security
 

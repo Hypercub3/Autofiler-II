@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+## [0.2.0] - 2026-12-22
+
 ### Added
+- **Root Windows Executable Launcher (`Autofiler II.exe`)**: Added a native, zero-dependency Windows GUI launcher (`Autofiler II.exe`, built from `src/Autofiler.Launcher/Program.cs`) in the repository root with the embedded Windows 11 Fluent app icon. It launches the Release binary (`src/Autofiler.App/bin/Release/net8.0-windows/AutofilerII.exe`) without a console window flash, builds `Autofiler.App` in `Release` mode on demand if missing (falling back to a `release/` package if available), and forwards all CLI arguments (`--minimized`, `--organize`, or dropped file paths).
+- **Comprehensive Documentation Suite (`docs/`) & Sync Workflow (`SYNC.md`)**: Added a full set of user and developer guides in `docs/`—including a documentation hub (`docs/README.md`), first-run walkthrough (`docs/GETTING_STARTED.md`), complete desktop user guide (`docs/USER_GUIDE.md`), profile/Prompt Library/AI & local engine guide (`docs/PROFILES_AND_AI_GUIDE.md`), technical architecture/SQLite/DPAPI/registry reference (`docs/ARCHITECTURE_AND_STORAGE.md`), and troubleshooting & FAQ guide (`docs/TROUBLESHOOTING.md`) alongside `docs/CONTEXT_MENU_REFERENCE.md`—plus a portable repository maintenance and release workflow (`SYNC.md`).
 - **Cohort-Aware Folder Planning & Proposed Folder Consolidation**:
   - Added batch-aware folder planning so files organized from the same root folder (via File Explorer's **Organize with Autofiler II**, **Open Folder**, drag-and-drop, monitored folder scans, or reprocessing) are evaluated as a cohesive group ("whole and partial wholes") rather than isolated single files.
   - Added a per-profile **New folder grouping** setting (`NewFolderGroupingMode`: **Consolidated groups** *(default — fewest meaningful folders)*, **Balanced cohorts** *(shared categories for singletons + dedicated folders for multi-file topics)*, and **Individual per-file** *(legacy isolated analysis)*) in **Profiles & Prompts**.
