@@ -21,6 +21,13 @@ public sealed class LocalEvidenceEngine
         "total", "amount", "dear", "hello", "attached", "enclosed", "summary", "report"
     };
 
+    private static readonly HashSet<string> FolderNamingNoiseWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "setup", "install", "installer", "user", "usersetup", "win", "windows", "win32", "win64",
+        "x64", "x86", "amd64", "arm64", "bit", "portable", "release", "latest", "analyzed",
+        "using", "content", "filename", "metadata", "key", "topics", "topic", "entities", "entity"
+    };
+
     private static readonly Regex TokenRegex = new(@"[A-Za-z][A-Za-z0-9]{1,}", RegexOptions.Compiled);
     private static readonly Regex PreferRuleRegex = new(
         @"prefer\s+(?:the\s+)?([A-Za-z0-9_\-\s]{2,32}?)(?:\s+folder|\s+branch|\s+when|\s+over|\.|,|$)",
@@ -33,7 +40,8 @@ public sealed class LocalEvidenceEngine
         FilingProfile profile,
         FileEvidence evidence,
         string rootPath,
-        List<DestinationFolderSnapshot> candidateFolders)
+        List<DestinationFolderSnapshot> candidateFolders,
+        BatchAnalysisContext? batchContext = null)
     {
         var filenameTokens = profile.UseFilenamesInRanking
             ? ExtractTokens(Path.GetFileNameWithoutExtension(evidence.FileName))
@@ -159,21 +167,53 @@ public sealed class LocalEvidenceEngine
             .Take(8)
             .ToList();
 
-        // 4. Propose a new folder when allowed and no existing folder is a strong fit
+        // 4. Propose or reuse a cohort new folder when allowed and no existing folder is a strong fit
         double bestExisting = rankedDestinations.Count > 0 ? rankedDestinations[0].Score : 0.0;
         if (profile.AllowNewFolderSuggestions && bestExisting < 0.36)
         {
-            var proposedRel = ProposeNewFolderRelativePath(evidence, filenameTokens, contentTokens);
-            if (!string.IsNullOrWhiteSpace(proposedRel) &&
-                !candidateFolders.Any(f => f.RelativePath.Equals(proposedRel, StringComparison.OrdinalIgnoreCase)))
+            bool reusedPending = false;
+            if (batchContext is not null &&
+                batchContext.GroupingMode != NewFolderGroupingMode.Individual &&
+                batchContext.PendingProposedFolders.Count > 0)
             {
-                rankedDestinations.Insert(0, new AiDestinationResult
+                var scoredPending = ScorePendingProposedFolders(
+                    batchContext.PendingProposedFolders,
+                    allEvidenceTokens,
+                    allBigrams);
+
+                if (scoredPending.Count > 0)
                 {
-                    RelativePath = proposedRel,
-                    Score = 0.74,
-                    Reason = $"No existing folder strongly matched the file's topic; proposed new folder \"{proposedRel}\" based on key terms in the file.",
-                    IsProposedNewFolder = true
-                });
+                    var topPending = scoredPending[0];
+                    rankedDestinations.Insert(0, new AiDestinationResult
+                    {
+                        RelativePath = topPending.Folder.RelativePath,
+                        Score = Math.Clamp(Math.Max(0.76, topPending.Score), 0.50, 0.94),
+                        Reason = topPending.Reason,
+                        IsProposedNewFolder = true
+                    });
+                    reusedPending = true;
+                }
+            }
+
+            if (!reusedPending)
+            {
+                var siblingSharedTokens = ExtractSiblingSharedTokens(batchContext, allEvidenceTokens);
+                var proposedRel = ProposeNewFolderRelativePath(evidence, filenameTokens, contentTokens, siblingSharedTokens);
+                if (!string.IsNullOrWhiteSpace(proposedRel) &&
+                    !candidateFolders.Any(f => f.RelativePath.Equals(proposedRel, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var reason = siblingSharedTokens.Count > 0
+                        ? $"Proposed shared cohort folder \"{proposedRel}\" grounded in terms shared with sibling file(s) in this batch."
+                        : $"No existing folder strongly matched the file's topic; proposed new folder \"{proposedRel}\" based on key terms in the file.";
+
+                    rankedDestinations.Insert(0, new AiDestinationResult
+                    {
+                        RelativePath = proposedRel,
+                        Score = 0.74,
+                        Reason = reason,
+                        IsProposedNewFolder = true
+                    });
+                }
             }
         }
 
@@ -249,12 +289,31 @@ public sealed class LocalEvidenceEngine
     private static string ProposeNewFolderRelativePath(
         FileEvidence evidence,
         List<string> filenameTokens,
-        List<string> contentTokens)
+        List<string> contentTokens,
+        HashSet<string>? siblingSharedTokens = null)
     {
-        // Pick the top 1-2 most frequent meaningful tokens to name a clean topic folder
-        var ranked = contentTokens
+        var allMeaningful = contentTokens
             .Concat(filenameTokens)
-            .Where(t => t.Length >= 3 && !Regex.IsMatch(t, @"^\d+$"))
+            .Where(t => t.Length >= 3 && !Regex.IsMatch(t, @"^\d+$") && !FolderNamingNoiseWords.Contains(t))
+            .ToList();
+
+        if (siblingSharedTokens is not null && siblingSharedTokens.Count > 0)
+        {
+            var sharedRanked = allMeaningful
+                .Where(t => siblingSharedTokens.Contains(t))
+                .GroupBy(t => t, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .ThenByDescending(g => g.Key.Length)
+                .Select(g => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(g.Key.ToLowerInvariant()))
+                .Take(2)
+                .ToList();
+
+            if (sharedRanked.Count > 0)
+                return FilenameSanitizer.SanitizeProposedRelativeFolder(string.Join(" ", sharedRanked));
+        }
+
+        // Pick the top 1-2 most frequent meaningful tokens to name a clean topic folder
+        var ranked = allMeaningful
             .GroupBy(t => t, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(g => g.Count())
             .ThenByDescending(g => g.Key.Length)
@@ -264,6 +323,331 @@ public sealed class LocalEvidenceEngine
 
         var raw = ranked.Count > 0 ? string.Join(" ", ranked) : "General";
         return FilenameSanitizer.SanitizeProposedRelativeFolder(raw);
+    }
+
+    private static List<(PendingProposedFolderSnapshot Folder, double Score, string Reason)> ScorePendingProposedFolders(
+        IReadOnlyList<PendingProposedFolderSnapshot> pendingFolders,
+        HashSet<string> allEvidenceTokens,
+        HashSet<string> allBigrams)
+    {
+        var results = new List<(PendingProposedFolderSnapshot Folder, double Score, string Reason)>();
+
+        foreach (var pending in pendingFolders)
+        {
+            var pathTokens = ExtractTokens(pending.RelativePath)
+                .Where(t => !FolderNamingNoiseWords.Contains(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var matchedPathTokens = pathTokens.Where(t => allEvidenceTokens.Contains(t)).ToList();
+            var matchedSiblings = new List<string>();
+            double raw = 0.0;
+
+            if (matchedPathTokens.Count > 0)
+            {
+                raw += 0.42 * Math.Min(1.5, 0.75 + 0.25 * matchedPathTokens.Count);
+            }
+
+            foreach (var sibFile in pending.AssignedFileNames)
+            {
+                var baseName = Path.GetFileNameWithoutExtension(sibFile);
+                var sibBigrams = ExtractBigrams(baseName);
+                var sibTokens = ExtractTokens(baseName)
+                    .Where(t => !FolderNamingNoiseWords.Contains(t))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (sibBigrams.Any(b => allBigrams.Contains(b)))
+                {
+                    raw += 0.40;
+                    matchedSiblings.Add(sibFile);
+                }
+                else if (sibTokens.Any(t => allEvidenceTokens.Contains(t)))
+                {
+                    raw += 0.26;
+                    matchedSiblings.Add(sibFile);
+                }
+            }
+
+            if (raw >= 0.24)
+            {
+                if (pending.IsUserAnchored)
+                    raw += 0.14;
+
+                double normScore = Math.Min(0.92, Math.Round(1.0 - Math.Exp(-raw * 1.7), 2));
+                var sibNote = matchedSiblings.Count > 0
+                    ? $"queued sibling(s) {string.Join(", ", matchedSiblings.Take(3).Select(s => $"\"{s}\""))}"
+                    : $"proposed folder topic \"{pending.RelativePath}\"";
+                results.Add((
+                    pending,
+                    normScore,
+                    $"Reuses pending proposed folder \"{pending.RelativePath}\" matching {sibNote}."));
+            }
+        }
+
+        return results
+            .OrderByDescending(r => r.Score)
+            .ThenByDescending(r => r.Folder.IsUserAnchored)
+            .ThenByDescending(r => r.Folder.AssignedFileNames.Count)
+            .ToList();
+    }
+
+    private static HashSet<string> ExtractSiblingSharedTokens(
+        BatchAnalysisContext? batchContext,
+        HashSet<string> itemEvidenceTokens)
+    {
+        var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (batchContext is null ||
+            batchContext.GroupingMode == NewFolderGroupingMode.Individual ||
+            batchContext.SiblingFiles.Count == 0)
+        {
+            return shared;
+        }
+
+        foreach (var sib in batchContext.SiblingFiles)
+        {
+            var sibTokens = ExtractTokens(Path.GetFileNameWithoutExtension(sib.FileName))
+                .Concat(ExtractTokens(sib.UnderstandingSummary))
+                .Where(t => !FolderNamingNoiseWords.Contains(t));
+
+            foreach (var tok in sibTokens)
+            {
+                if (itemEvidenceTokens.Contains(tok))
+                    shared.Add(tok);
+            }
+        }
+
+        return shared;
+    }
+
+    public AiCohortConsolidationResponse ConsolidateCohort(
+        FilingProfile profile,
+        string rootPath,
+        List<DestinationFolderSnapshot> existingFolders,
+        List<PendingProposedFolderSnapshot> anchoredNewFolders,
+        List<CohortConsolidationItem> items,
+        bool aggressiveManualMerge)
+    {
+        var response = new AiCohortConsolidationResponse();
+        if (items.Count == 0)
+            return response;
+
+        var existingSet = existingFolders
+            .Select(f => f.RelativePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ti = CultureInfo.InvariantCulture.TextInfo;
+
+        var itemTokenMap = new Dictionary<int, HashSet<string>>();
+        var tokenDocFreq = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var topProposed = item.CurrentCandidates.FirstOrDefault(c => c.IsProposedNewFolder)?.RelativePath ?? string.Empty;
+            var tokens = ExtractTokens(Path.GetFileNameWithoutExtension(item.OriginalFileName))
+                .Concat(ExtractTokens(topProposed))
+                .Concat(ExtractTokens(item.UnderstandingSummary))
+                .Where(t => t.Length >= 3 && !Regex.IsMatch(t, @"^\d+$") && !FolderNamingNoiseWords.Contains(t))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            itemTokenMap[item.FileIndex] = tokens;
+            foreach (var tok in tokens)
+            {
+                tokenDocFreq[tok] = tokenDocFreq.TryGetValue(tok, out int c) ? c + 1 : 1;
+            }
+        }
+
+        var assignedPrimaryFolder = new Dictionary<int, (string RelativePath, string Reason)>();
+        var cohortFolderPurposes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Match against user-anchored folders first
+        foreach (var item in items)
+        {
+            var itemTokens = itemTokenMap[item.FileIndex];
+            foreach (var anchor in anchoredNewFolders)
+            {
+                var anchorTokens = ExtractTokens(anchor.RelativePath)
+                    .Concat(anchor.AssignedFileNames.SelectMany(f => ExtractTokens(Path.GetFileNameWithoutExtension(f))))
+                    .Where(t => !FolderNamingNoiseWords.Contains(t))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                if (anchorTokens.Any(t => itemTokens.Contains(t)))
+                {
+                    assignedPrimaryFolder[item.FileIndex] = (
+                        anchor.RelativePath,
+                        $"Grouped into anchored folder \"{anchor.RelativePath}\" based on shared cohort keywords.");
+                    cohortFolderPurposes[anchor.RelativePath] = "User-anchored cohort folder";
+                    break;
+                }
+            }
+        }
+
+        // 2. Greedy set-cover clustering on shared tokens covering >= 2 unassigned items
+        var unassigned = items.Where(i => !assignedPrimaryFolder.ContainsKey(i.FileIndex)).ToList();
+        while (unassigned.Count >= 2)
+        {
+            var bestToken = tokenDocFreq.Keys
+                .Select(tok => new
+                {
+                    Token = tok,
+                    Matches = unassigned.Where(u => itemTokenMap[u.FileIndex].Contains(tok)).ToList()
+                })
+                .Where(x => x.Matches.Count >= 2)
+                .OrderByDescending(x => x.Matches.Count)
+                .ThenByDescending(x => x.Token.Length)
+                .ThenBy(x => x.Token, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+
+            if (bestToken is null)
+                break;
+
+            var matchedItems = bestToken.Matches;
+
+            // Check if a second shared token appears across ALL matched items for a clean 2-word folder name,
+            // unless aggressiveManualMerge prefers the broader single shared category term.
+            string folderName = ti.ToTitleCase(bestToken.Token.ToLowerInvariant());
+            if (!aggressiveManualMerge)
+            {
+                var secondary = itemTokenMap[matchedItems[0].FileIndex]
+                    .Where(t => !string.Equals(t, bestToken.Token, StringComparison.OrdinalIgnoreCase) &&
+                                matchedItems.All(m => itemTokenMap[m.FileIndex].Contains(t)))
+                    .OrderByDescending(t => t.Length)
+                    .FirstOrDefault();
+
+                if (!string.IsNullOrWhiteSpace(secondary))
+                    folderName = $"{folderName} {ti.ToTitleCase(secondary.ToLowerInvariant())}";
+            }
+
+            // Prefer reusing an existing proposed folder name from one of the matched items if it already equals this concise category
+            var shortestExistingProposal = matchedItems
+                .Select(m => m.CurrentCandidates.FirstOrDefault(c => c.IsProposedNewFolder)?.RelativePath)
+                .Where(p => !string.IsNullOrWhiteSpace(p) && !existingSet.Contains(p!))
+                .OrderBy(p => p!.Length)
+                .FirstOrDefault();
+
+            string canonicalRel = (!string.IsNullOrWhiteSpace(shortestExistingProposal) &&
+                                   shortestExistingProposal.Split(' ').Length <= 2 &&
+                                   ExtractTokens(shortestExistingProposal).Contains(bestToken.Token, StringComparer.OrdinalIgnoreCase))
+                ? shortestExistingProposal!
+                : FilenameSanitizer.SanitizeProposedRelativeFolder(folderName);
+
+            if (existingSet.Contains(canonicalRel))
+                canonicalRel = FilenameSanitizer.SanitizeProposedRelativeFolder($"{canonicalRel} Files");
+
+            var siblingList = string.Join(", ", matchedItems.Take(4).Select(m => m.OriginalFileName));
+            cohortFolderPurposes[canonicalRel] = $"Shared cohort folder for {matchedItems.Count} related files ({bestToken.Token})";
+
+            foreach (var m in matchedItems)
+            {
+                assignedPrimaryFolder[m.FileIndex] = (
+                    canonicalRel,
+                    $"Consolidated with {matchedItems.Count} related files in this batch ({siblingList}).");
+                unassigned.Remove(m);
+            }
+        }
+
+        // 3. If aggressiveManualMerge is active and 2+ singletons remain without token overlap, group remaining singletons by extension family
+        if (aggressiveManualMerge && unassigned.Count >= 2)
+        {
+            var byExtGroup = unassigned
+                .GroupBy(u => CategorizeExtensionFamily(u.Extension), StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() >= 2)
+                .ToList();
+
+            foreach (var grp in byExtGroup)
+            {
+                var rel = existingSet.Contains(grp.Key) ? $"{grp.Key} Batch" : grp.Key;
+                cohortFolderPurposes[rel] = $"Consolidated {grp.Key.ToLowerInvariant()} items in this batch";
+                foreach (var item in grp)
+                {
+                    assignedPrimaryFolder[item.FileIndex] = (
+                        rel,
+                        $"Consolidated with {grp.Count()} related {grp.Key.ToLowerInvariant()} files in this batch.");
+                }
+            }
+        }
+
+        foreach (var kv in cohortFolderPurposes)
+        {
+            response.CohortFolders.Add(new AiCohortFolderDefinition
+            {
+                RelativePath = kv.Key,
+                Purpose = kv.Value
+            });
+        }
+
+        // 4. Build final assignments preserving narrower #2 proposed alternatives and top existing folders
+        foreach (var item in items)
+        {
+            var dests = new List<AiDestinationResult>();
+            var originalTopProposed = item.CurrentCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+
+            if (assignedPrimaryFolder.TryGetValue(item.FileIndex, out var assigned))
+            {
+                dests.Add(new AiDestinationResult
+                {
+                    RelativePath = assigned.RelativePath,
+                    Score = 0.82,
+                    Reason = assigned.Reason,
+                    IsProposedNewFolder = true
+                });
+
+                if (originalTopProposed is not null &&
+                    !string.Equals(originalTopProposed.RelativePath, assigned.RelativePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    dests.Add(new AiDestinationResult
+                    {
+                        RelativePath = originalTopProposed.RelativePath,
+                        Score = 0.69,
+                        Reason = $"Narrower file-specific alternative ({originalTopProposed.Reason})",
+                        IsProposedNewFolder = true
+                    });
+                }
+            }
+            else if (originalTopProposed is not null)
+            {
+                dests.Add(new AiDestinationResult
+                {
+                    RelativePath = originalTopProposed.RelativePath,
+                    Score = originalTopProposed.Score,
+                    Reason = originalTopProposed.Reason,
+                    IsProposedNewFolder = true
+                });
+            }
+
+            foreach (var existingCand in item.CurrentCandidates.Where(c => c.IsExistingFolder).Take(2))
+            {
+                dests.Add(new AiDestinationResult
+                {
+                    RelativePath = existingCand.RelativePath,
+                    Score = Math.Min(0.65, existingCand.Score),
+                    Reason = existingCand.Reason,
+                    IsProposedNewFolder = false
+                });
+            }
+
+            response.Assignments.Add(new AiCohortItemAssignment
+            {
+                FileIndex = item.FileIndex,
+                FileName = item.OriginalFileName,
+                Destinations = dests
+            });
+        }
+
+        return response;
+    }
+
+    private static string CategorizeExtensionFamily(string extension)
+    {
+        var ext = extension.TrimStart('.').ToLowerInvariant();
+        return ext switch
+        {
+            "exe" or "msi" or "msix" => "Installers & Tools",
+            "pdf" or "doc" or "docx" or "txt" or "md" or "rtf" => "Documents",
+            "xls" or "xlsx" or "csv" => "Spreadsheets",
+            "zip" or "7z" or "rar" or "tar" or "gz" => "Archives",
+            "jpg" or "jpeg" or "png" or "webp" or "heic" => "Images",
+            _ => "General Utilities"
+        };
     }
 
     private static List<AiFilenameResult> BuildFilenameSuggestions(

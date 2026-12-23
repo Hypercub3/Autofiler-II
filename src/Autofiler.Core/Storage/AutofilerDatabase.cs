@@ -181,12 +181,92 @@ public sealed class AutofilerDatabase : IDisposable
             });
             SavePromptTemplate(new PromptTemplate
             {
+                Id = "builtin-rank-cohort-consolidated",
+                Name = "Cohort-Consolidated Destination Ranking",
+                TaskType = PromptTaskType.RankDestinations,
+                Body = DefaultPrompts.CohortConsolidatedRankDestinations,
+                IsBuiltIn = true
+            });
+            SavePromptTemplate(new PromptTemplate
+            {
                 Id = "builtin-filename-default",
                 Name = "Clean Descriptive Filenames",
                 TaskType = PromptTaskType.SuggestFilenames,
                 Body = DefaultPrompts.SuggestFilenames,
                 IsBuiltIn = true
             });
+            SavePromptTemplate(new PromptTemplate
+            {
+                Id = "builtin-ranking-instructions-default",
+                Name = "Standard Ranking Instructions",
+                TaskType = PromptTaskType.RankingInstructions,
+                Body = DefaultPrompts.RankingInstructions,
+                IsBuiltIn = true
+            });
+            SetSettingFlag("SeededRankingInstructionsDefault");
+            SetSettingFlag("SeededCohortRankPrompt");
+        }
+        else
+        {
+            if (!HasSettingFlag("SeededRankingInstructionsDefault"))
+            {
+                if (!prompts.Any(p => p.TaskType == PromptTaskType.RankingInstructions))
+                {
+                    SavePromptTemplate(new PromptTemplate
+                    {
+                        Id = "builtin-ranking-instructions-default",
+                        Name = "Standard Ranking Instructions",
+                        TaskType = PromptTaskType.RankingInstructions,
+                        Body = DefaultPrompts.RankingInstructions,
+                        IsBuiltIn = true
+                    });
+                }
+                SetSettingFlag("SeededRankingInstructionsDefault");
+            }
+
+            if (!HasSettingFlag("SeededCohortRankPrompt"))
+            {
+                if (!prompts.Any(p => string.Equals(p.Id, "builtin-rank-cohort-consolidated", StringComparison.Ordinal)))
+                {
+                    SavePromptTemplate(new PromptTemplate
+                    {
+                        Id = "builtin-rank-cohort-consolidated",
+                        Name = "Cohort-Consolidated Destination Ranking",
+                        TaskType = PromptTaskType.RankDestinations,
+                        Body = DefaultPrompts.CohortConsolidatedRankDestinations,
+                        IsBuiltIn = true
+                    });
+                }
+                SetSettingFlag("SeededCohortRankPrompt");
+            }
+        }
+    }
+
+    private bool HasSettingFlag(string key)
+    {
+        lock (_gate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Value FROM Settings WHERE Key = $key";
+            cmd.Parameters.AddWithValue("$key", key);
+            return cmd.ExecuteScalar() is not null;
+        }
+    }
+
+    private void SetSettingFlag(string key)
+    {
+        lock (_gate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText =
+                """
+                INSERT INTO Settings (Key, Value) VALUES ($key, '1')
+                ON CONFLICT(Key) DO UPDATE SET Value = '1'
+                """;
+            cmd.Parameters.AddWithValue("$key", key);
+            cmd.ExecuteNonQuery();
         }
     }
 

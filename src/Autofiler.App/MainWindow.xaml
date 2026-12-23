@@ -68,6 +68,9 @@
                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Content="Reprocess Selected" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
                                     Click="ReprocessQueueBtn_Click" ToolTip="Re-analyze selected queue items with the active profile" />
+                            <Button x:Name="ConsolidateFoldersBtn" Content="Consolidate Folders" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
+                                    Click="ConsolidateFoldersBtn_Click" IsEnabled="False"
+                                    ToolTip="Group related proposed folders across selected items (or all pending items sharing a root folder) into fewer cohesive folders" />
                             <Button Content="Set Destination..." Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
                                     Click="BulkSetDestinationBtn_Click" ToolTip="Assign a destination folder to all selected queue items" />
                             <Button Content="Keep in Place" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,4"
@@ -133,6 +136,8 @@
                                               Click="QueueCtxAcceptTopDest_Click" />
                                     <MenuItem x:Name="QueueCtxAcceptProposedNew" Header="Accept Proposed New Folders"
                                               Click="QueueCtxAcceptProposedNew_Click" />
+                                    <MenuItem x:Name="QueueCtxConsolidateProposed" Header="Consolidate Proposed Folders"
+                                              Click="QueueCtxConsolidateProposed_Click" Visibility="Collapsed" />
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxSetDestinationMenu" Header="Set Destination" />
                                     <MenuItem x:Name="QueueCtxKeepInPlace" Header="Keep in Place"
@@ -685,23 +690,62 @@
                                              ToolTip="Comma-separated folder names or wildcard patterns to skip during scanning, monitoring, and destination discovery (e.g. Archive, node_modules, .git, *.bak, draft_*)" />
                                 </Grid>
 
-                                <!-- Plain-Language Checkboxes -->
+                                <!-- Plain-Language Checkboxes & New Folder Grouping -->
                                 <Border Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
                                         BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
-                                    <UniformGrid Columns="2">
-                                        <CheckBox x:Name="ProfAnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,4" />
-                                        <CheckBox x:Name="ProfUseFilenamesCheck" Content="Use filenames in destination ranking" Margin="0,4" />
-                                        <CheckBox x:Name="ProfUseMetadataCheck" Content="Use file metadata in destination ranking" Margin="0,4" />
-                                        <CheckBox x:Name="ProfDeeperDestCheck" Content="Allow deeper subfolders as destinations" Margin="0,4" />
-                                        <CheckBox x:Name="ProfAllowNewFolderCheck" Content="Allow suggesting new folders" Margin="0,4" />
-                                        <CheckBox x:Name="ProfSuggestFilenamesCheck" Content="Suggest filenames (omits A/V metadata suffixes &amp; folder dates)" Margin="0,4" />
-                                    </UniformGrid>
+                                    <StackPanel>
+                                        <UniformGrid Columns="2">
+                                            <CheckBox x:Name="ProfAnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,4" />
+                                            <CheckBox x:Name="ProfUseFilenamesCheck" Content="Use filenames in destination ranking" Margin="0,4" />
+                                            <CheckBox x:Name="ProfUseMetadataCheck" Content="Use file metadata in destination ranking" Margin="0,4" />
+                                            <CheckBox x:Name="ProfDeeperDestCheck" Content="Allow deeper subfolders as destinations" Margin="0,4" />
+                                            <CheckBox x:Name="ProfAllowNewFolderCheck" Content="Allow suggesting new folders" Margin="0,4"
+                                                      Checked="ProfAllowNewFolderCheck_Changed" Unchecked="ProfAllowNewFolderCheck_Changed" />
+                                            <CheckBox x:Name="ProfSuggestFilenamesCheck" Content="Suggest filenames (omits A/V metadata suffixes &amp; folder dates)" Margin="0,4" />
+                                        </UniformGrid>
+                                        <WrapPanel x:Name="ProfNewFolderGroupingPanel" VerticalAlignment="Center" Margin="0,8,0,0">
+                                            <TextBlock Text="New folder grouping:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <ComboBox x:Name="ProfNewFolderGroupingCombo" Width="375" Padding="6,4"
+                                                      ToolTip="Controls whether Autofiler II consolidates related files in a batch into shared proposed folders or analyzes each file independently">
+                                                <ComboBoxItem Content="Consolidated groups (fewest meaningful folders)" Tag="Consolidated" />
+                                                <ComboBoxItem Content="Balanced cohorts (shared categories + multi-file topics)" Tag="Balanced" />
+                                                <ComboBoxItem Content="Individual per-file (analyze each file separately)" Tag="Individual" />
+                                            </ComboBox>
+                                        </WrapPanel>
+                                    </StackPanel>
                                 </Border>
 
                                 <!-- Plain-Language Ranking Instructions -->
-                                <TextBlock Text="Plain-language ranking instructions:" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                <TextBox x:Name="ProfInstructionsBox" Height="64" AcceptsReturn="True" TextWrapping="Wrap"
-                                         Padding="8,6" Margin="0,0,0,14" />
+                                <Border Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
+                                        BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Plain-language ranking instructions" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" Margin="0,0,12,0" />
+                                            <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <ComboBox x:Name="LibInstructionsCombo" Width="155" DisplayMemberPath="Name" Margin="0,2,6,2" Padding="5,3"
+                                                          SelectionChanged="LibPromptCombo_SelectionChanged" />
+                                                <Button x:Name="LoadInstructionsLibBtn" Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,6,2"
+                                                        Click="LoadInstructionsLibBtn_Click" ToolTip="Load the selected saved instructions into this editor" />
+                                                <Button x:Name="UpdateInstructionsLibBtn" Content="Update" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,6,2"
+                                                        Click="UpdateInstructionsLibBtn_Click" ToolTip="Save changes from this editor to the selected library entry" />
+                                                <Button x:Name="RenameInstructionsLibBtn" Content="Rename..." Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,6,2"
+                                                        Click="RenameInstructionsLibBtn_Click" ToolTip="Rename the selected saved instructions in the Prompt Library" />
+                                                <Button Content="Save to Library..." Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,6,2"
+                                                        Click="SaveInstructionsLibBtn_Click" ToolTip="Save these instructions as a new entry in the Prompt Library" />
+                                                <Button x:Name="DeleteInstructionsLibBtn" Content="Delete" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,6,2"
+                                                        Click="DeleteInstructionsLibBtn_Click" ToolTip="Delete the selected entry from the Prompt Library" />
+                                                <Button Content="Restore default" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,2,0,2"
+                                                        Click="RestoreInstructionsDefaultBtn_Click" ToolTip="Restore the built-in default ranking instructions in this editor" />
+                                            </WrapPanel>
+                                        </Grid>
+                                        <TextBox x:Name="ProfInstructionsBox" Height="64" AcceptsReturn="True" TextWrapping="Wrap" Padding="6" />
+                                    </StackPanel>
+                                </Border>
 
                                 <!-- Three Separate Editable Prompts + Prompt Library -->
                                 <TextBlock Text="Task Prompts &amp; Reusable Prompt Library" FontSize="14" FontWeight="Bold" Margin="0,0,0,8" />

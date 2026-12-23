@@ -92,6 +92,7 @@ public sealed class FilingProfile
     // Destination discovery & creation
     public bool AllowDeeperSubfoldersAsDestinations { get; set; } = true;
     public bool AllowNewFolderSuggestions { get; set; } = true;
+    public NewFolderGroupingMode NewFolderGroupingMode { get; set; } = NewFolderGroupingMode.Consolidated;
 
     // Filename suggestions (audio/video metadata suffixes and doc creation dates in folder names are always omitted)
     public bool SuggestFilenames { get; set; } = true;
@@ -100,9 +101,9 @@ public sealed class FilingProfile
     public AiProviderType AiProvider { get; set; } = AiProviderType.OpenAI;
     public string AiModel { get; set; } = "gpt-4o-mini";
 
-    // Plain-language instructions
-    public string CustomInstructions { get; set; } =
-        "Prefer the most specific matching folder. Prefer the project folder when a document fits both a project and a general topic.";
+    // Plain-language instructions + optional saved library reference
+    public string CustomInstructions { get; set; } = DefaultPrompts.RankingInstructions;
+    public string? CustomInstructionsLibraryPromptId { get; set; }
 
     // Three separate editable prompts + optional saved library references
     public string UnderstandFilePrompt { get; set; } = DefaultPrompts.UnderstandFile;
@@ -136,6 +137,10 @@ public sealed class FilingProfile
             case PromptTaskType.SuggestFilenames:
                 SuggestFilenamesPrompt = DefaultPrompts.SuggestFilenames;
                 SuggestFilenamesLibraryPromptId = null;
+                break;
+            case PromptTaskType.RankingInstructions:
+                CustomInstructions = DefaultPrompts.RankingInstructions;
+                CustomInstructionsLibraryPromptId = null;
                 break;
         }
         UpdatedAt = DateTimeOffset.UtcNow;
@@ -308,10 +313,12 @@ public sealed class FilingProfile
             UseMetadataInRanking = UseMetadataInRanking,
             AllowDeeperSubfoldersAsDestinations = AllowDeeperSubfoldersAsDestinations,
             AllowNewFolderSuggestions = AllowNewFolderSuggestions,
+            NewFolderGroupingMode = NewFolderGroupingMode,
             SuggestFilenames = SuggestFilenames,
             AiProvider = AiProvider,
             AiModel = AiModel,
             CustomInstructions = CustomInstructions,
+            CustomInstructionsLibraryPromptId = CustomInstructionsLibraryPromptId,
             UnderstandFilePrompt = UnderstandFilePrompt,
             UnderstandFileLibraryPromptId = UnderstandFileLibraryPromptId,
             RankDestinationsPrompt = RankDestinationsPrompt,

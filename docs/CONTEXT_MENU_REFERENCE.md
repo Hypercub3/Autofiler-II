@@ -26,6 +26,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 | **1. Filing & Approval** | **File This Item** / **File *N* Selected** / **File *M* Ready of *N* Selected** | `Ctrl+Enter` | Always visible | **Yes** (moves/renames/creates folders) |
 | | **Accept Top Suggested Destination** *(count)* | — | Always visible | No |
 | | **Accept Proposed New Folder(s)** *(count)* | — | Shown only if ≥1 selected item has a pending proposed new folder | No |
+| | **Consolidate Proposed Folders** *(count)* | — | Shown only when ≥2 eligible proposed-folder items share a root folder | No |
 | **2. Destination Assignment** | **Set Destination ▶** *(submenu)* | — | Always visible | No |
 | | **Keep in Place** / **Keep *N* Selected in Place** | — | Always visible | No |
 | **3. Filename Actions** | **Use Top Suggested Filename(s)** *(count)* | — | Always visible | No |
@@ -87,6 +88,20 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 - **Behavior**:
   - Accepts the pending proposed new folder path (preferring the already-selected proposed path, otherwise the first proposed candidate), clears `Keep in Place` and `AnalysisError`, marks the item as manually selected and accepted, and recalculates status to `Ready`.
   - **Does not create the folder on disk**; folder creation happens only when you click **File**.
+
+#### Consolidate Proposed Folders
+- **Dynamic Visibility**: **Collapsed (hidden)** unless at least 2 eligible proposed-folder items share a root folder within the current scope.
+- **Dynamic Label**:
+  - Multi-selection (`≥2` rows selected): `Consolidate Proposed Folders (<eligibleCount>)` — consolidates across the selected rows ("partial whole").
+  - Single selection (`1` row selected): `Consolidate Proposed Folders in Root (<eligibleCount>)` — consolidates across all pending non-manual proposed-folder items in that item's `RootPath`.
+- **Eligibility**:
+  - Excludes items that are `Deferred`, `Keep in Place`, `Analyzing`, `Filed`, or missing on disk.
+  - For single-row root-wide consolidation, includes unaccepted non-manual items with pending proposed new folders.
+  - For multi-row selection, includes selected items with proposed new folders (even if previously accepted) as well as uncertain items not yet locked to an existing folder on disk, grouped by `RootPath` (at least 2 eligible items in the same `RootPath`).
+- **Behavior**:
+  - Evaluates the target items as a cohesive group using their file understandings, existing folders on disk, and any user-anchored new folders in the queue to merge synonymous or overly granular per-file folder proposals into a smaller set of shared `#1` proposed folders (while preserving narrower/broader `#2`/`#3` alternatives and leaving `PlannedFileName` untouched).
+  - If an item with a previously accepted proposed folder was explicitly included in a multi-select consolidation and its top proposed folder path changes, resets `IsProposedNewFolderAccepted` to `false` (`Needs Decision`) so the new merged folder name awaits explicit user approval before filing.
+  - **Does not create folders or move files on disk**.
 
 ---
 
@@ -274,6 +289,7 @@ All helpers in the **Select** submenu operate exclusively on the **currently vis
 | **File This Item / File Selected** *(disabled)* | Selected item(s) are `Deferred`, `Needs Decision`, `Error`, `Analyzing`, or have an unaccepted proposed new folder. |
 | **Accept Top Suggested Destination** *(disabled)* | Selected item(s) are already `Ready`, `Deferred`, `Analyzing`, `Filed`, or have no ranked destination candidates. |
 | **Accept Proposed New Folder(s)** *(hidden)* | None of the selected items have a pending (unaccepted) proposed new folder. |
+| **Consolidate Proposed Folders** *(hidden)* | Fewer than 2 eligible proposed-folder items share a `RootPath` in the current selection (or root folder). |
 | **Use Top Suggested Filename** *(disabled)* | Selected item(s) have no filename candidates (e.g., filename suggestions disabled in profile or analysis failed). |
 | **Defer** *(hidden)* | All selected items are already `Deferred` (or are `Analyzing` / `Filed`). |
 | **Undefer** *(hidden)* | None of the selected items are `Deferred`. |

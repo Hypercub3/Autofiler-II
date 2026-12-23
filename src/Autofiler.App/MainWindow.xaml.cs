@@ -45,6 +45,7 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _modelLoadCts;
     private int _queueRefreshPending;
     private bool _deferredRefreshOnMenuClose;
+    private bool _isConsolidatingFolders;
 
     public MainWindow(QueueOrchestrator orchestrator, Action requestExit)
     {
@@ -602,7 +603,33 @@ public partial class MainWindow : Window
         }
         _suppressEvents = false;
 
+        UpdateConsolidateFoldersButtonState(items);
         RenderInspector(primarySelect?.Item);
+    }
+
+    private void UpdateConsolidateFoldersButtonState(IReadOnlyList<QueueItem>? preloadedItems = null)
+    {
+        if (_isConsolidatingFolders)
+        {
+            ConsolidateFoldersBtn.IsEnabled = false;
+            return;
+        }
+
+        var items = preloadedItems ?? _orchestrator.GetQueueItems();
+        var selectedFilter = _selectedQueueItemIds.Count >= 2 ? _selectedQueueItemIds : null;
+        var targets = QueueOrchestrator.GetConsolidatableCohortItems(
+            items,
+            selectedFilter,
+            scopeSingleSelectionToRoot: false);
+
+        ConsolidateFoldersBtn.IsEnabled = targets.Count >= 2;
+        ConsolidateFoldersBtn.ToolTip = selectedFilter is not null
+            ? (targets.Count >= 2
+                ? $"Consolidate proposed folders across {targets.Count} selected item(s) sharing a root folder"
+                : "Select at least 2 items with proposed folders in the same root folder to consolidate")
+            : (targets.Count >= 2
+                ? $"Consolidate proposed folders across {targets.Count} pending item(s) in the queue"
+                : "Requires at least 2 pending items with proposed folders in the same root folder");
     }
 
     private static int CountMissingQueueItems(IReadOnlyList<QueueItem> items)
@@ -659,6 +686,7 @@ public partial class MainWindow : Window
         _selectedQueueItemIds = selectedRows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         var row = QueueGrid.SelectedItem as QueueRowVm ?? selectedRows.FirstOrDefault();
         _selectedQueueItemId = row?.Id;
+        UpdateConsolidateFoldersButtonState();
         RenderInspector(row?.Item);
     }
 
@@ -765,6 +793,30 @@ public partial class MainWindow : Window
             : $"Accept Proposed New Folders ({proposedCount})";
         QueueCtxAcceptProposedNew.IsEnabled = proposedCount > 0;
         QueueCtxAcceptProposedNew.Visibility = proposedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var allQueueItems = _orchestrator.GetQueueItems();
+        var selectedIdSet = selected.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var consolidateTargets = QueueOrchestrator.GetConsolidatableCohortItems(
+            allQueueItems,
+            selectedIdSet,
+            scopeSingleSelectionToRoot: count == 1);
+
+        if (consolidateTargets.Count >= 2)
+        {
+            QueueCtxConsolidateProposed.Header = count >= 2
+                ? $"Consolidate Proposed Folders ({consolidateTargets.Count})"
+                : $"Consolidate Proposed Folders in Root ({consolidateTargets.Count})";
+            QueueCtxConsolidateProposed.Visibility = Visibility.Visible;
+            QueueCtxConsolidateProposed.IsEnabled = !_isConsolidatingFolders;
+            QueueCtxConsolidateProposed.ToolTip = count >= 2
+                ? "Group proposed folders across the selected items into fewer cohesive folders"
+                : "Group proposed folders across all pending items sharing this root folder into fewer cohesive folders";
+        }
+        else
+        {
+            QueueCtxConsolidateProposed.Visibility = Visibility.Collapsed;
+            QueueCtxConsolidateProposed.IsEnabled = false;
+        }
 
         // 2. Destination Assignment Submenu (Browse, Enter New Path, Common Suggested Folders)
         QueueCtxSetDestinationMenu.Header = count <= 1
@@ -874,7 +926,7 @@ public partial class MainWindow : Window
             : $"Remove {count} Selected from Queue (Del)";
         QueueCtxRemove.IsEnabled = count > 0;
 
-        int missingCount = CountMissingQueueItems(_orchestrator.GetQueueItems());
+        int missingCount = CountMissingQueueItems(allQueueItems);
         QueueCtxRemoveMissing.Visibility = missingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueCtxRemoveMissing.Header = missingCount == 1
             ? "Remove Missing File (1)"
@@ -1495,6 +1547,49 @@ public partial class MainWindow : Window
         SetStatus(updated > 0
             ? $"Accepted proposed new folder for {updated} item(s). Folders will be created only when you click File."
             : "No selected items have a pending proposed new folder.");
+    }
+
+    private async void ConsolidateFoldersBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedIds = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        IReadOnlyCollection<string>? filter = selectedIds.Count >= 2 ? selectedIds : null;
+        await RunManualCohortConsolidationAsync(filter, scopeSingleToRoot: false);
+    }
+
+    private async void QueueCtxConsolidateProposed_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedIds = GetSelectedQueueRows().Select(r => r.Id).ToList();
+        if (selectedIds.Count == 0) return;
+        await RunManualCohortConsolidationAsync(selectedIds, scopeSingleToRoot: selectedIds.Count == 1);
+    }
+
+    private async Task RunManualCohortConsolidationAsync(
+        IReadOnlyCollection<string>? selectedIds,
+        bool scopeSingleToRoot)
+    {
+        if (_isConsolidatingFolders)
+            return;
+
+        _isConsolidatingFolders = true;
+        UpdateConsolidateFoldersButtonState();
+        SetStatus("Consolidating proposed folders across cohort...");
+
+        try
+        {
+            var result = await _orchestrator.ConsolidateProposedFoldersAsync(selectedIds, scopeSingleToRoot);
+            SetStatus(result.SummaryMessage);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Folder consolidation failed: {ex.Message}");
+            System.Windows.MessageBox.Show(this, ex.Message, "Consolidate Folders Error",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _isConsolidatingFolders = false;
+            UpdateConsolidateFoldersButtonState();
+        }
     }
 
     private void BulkEnterNewPathBtn_Click(object sender, RoutedEventArgs e)
@@ -2137,23 +2232,27 @@ public partial class MainWindow : Window
         RefreshPromptLibraryControls(
             selected?.UnderstandFileLibraryPromptId,
             selected?.RankDestinationsLibraryPromptId,
-            selected?.SuggestFilenamesLibraryPromptId);
+            selected?.SuggestFilenamesLibraryPromptId,
+            selected?.CustomInstructionsLibraryPromptId);
         LoadProfileEditor(selected);
     }
 
     private void RefreshPromptLibraryControls(
         string? selectUnderstandId = null,
         string? selectRankId = null,
-        string? selectFilenameId = null)
+        string? selectFilenameId = null,
+        string? selectInstructionsId = null)
     {
         var understandTargetId = selectUnderstandId ?? (LibUnderstandCombo.SelectedItem as PromptTemplate)?.Id;
         var rankTargetId = selectRankId ?? (LibRankCombo.SelectedItem as PromptTemplate)?.Id;
         var filenameTargetId = selectFilenameId ?? (LibFilenameCombo.SelectedItem as PromptTemplate)?.Id;
+        var instructionsTargetId = selectInstructionsId ?? (LibInstructionsCombo.SelectedItem as PromptTemplate)?.Id;
 
         var allPrompts = _orchestrator.Database.GetPromptTemplates();
         var understandPrompts = allPrompts.Where(p => p.TaskType == PromptTaskType.UnderstandFile).ToList();
         var rankPrompts = allPrompts.Where(p => p.TaskType == PromptTaskType.RankDestinations).ToList();
         var filenamePrompts = allPrompts.Where(p => p.TaskType == PromptTaskType.SuggestFilenames).ToList();
+        var instructionsPrompts = allPrompts.Where(p => p.TaskType == PromptTaskType.RankingInstructions).ToList();
 
         _suppressEvents = true;
         try
@@ -2172,6 +2271,11 @@ public partial class MainWindow : Window
             LibFilenameCombo.SelectedItem = string.IsNullOrWhiteSpace(filenameTargetId)
                 ? null
                 : filenamePrompts.FirstOrDefault(p => p.Id == filenameTargetId);
+
+            LibInstructionsCombo.ItemsSource = instructionsPrompts;
+            LibInstructionsCombo.SelectedItem = string.IsNullOrWhiteSpace(instructionsTargetId)
+                ? null
+                : instructionsPrompts.FirstOrDefault(p => p.Id == instructionsTargetId);
         }
         finally
         {
@@ -2200,6 +2304,12 @@ public partial class MainWindow : Window
         UpdateFilenameLibBtn.IsEnabled = hasFilename;
         RenameFilenameLibBtn.IsEnabled = hasFilename;
         DeleteFilenameLibBtn.IsEnabled = hasFilename;
+
+        bool hasInstructions = LibInstructionsCombo.SelectedItem is PromptTemplate;
+        LoadInstructionsLibBtn.IsEnabled = hasInstructions;
+        UpdateInstructionsLibBtn.IsEnabled = hasInstructions;
+        RenameInstructionsLibBtn.IsEnabled = hasInstructions;
+        DeleteInstructionsLibBtn.IsEnabled = hasInstructions;
     }
 
     private void LibPromptCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2242,6 +2352,8 @@ public partial class MainWindow : Window
         ProfUseMetadataCheck.IsChecked = profile.UseMetadataInRanking;
         ProfDeeperDestCheck.IsChecked = profile.AllowDeeperSubfoldersAsDestinations;
         ProfAllowNewFolderCheck.IsChecked = profile.AllowNewFolderSuggestions;
+        SelectNewFolderGroupingMode(ProfNewFolderGroupingCombo, profile.NewFolderGroupingMode);
+        ProfNewFolderGroupingPanel.IsEnabled = profile.AllowNewFolderSuggestions;
         ProfSuggestFilenamesCheck.IsChecked = profile.SuggestFilenames;
 
         ProfInstructionsBox.Text = profile.CustomInstructions;
@@ -2249,6 +2361,7 @@ public partial class MainWindow : Window
         ProfRankPromptBox.Text = profile.RankDestinationsPrompt;
         ProfFilenamePromptBox.Text = profile.SuggestFilenamesPrompt;
 
+        SelectLibraryComboById(LibInstructionsCombo, profile.CustomInstructionsLibraryPromptId);
         SelectLibraryComboById(LibUnderstandCombo, profile.UnderstandFileLibraryPromptId);
         SelectLibraryComboById(LibRankCombo, profile.RankDestinationsLibraryPromptId);
         SelectLibraryComboById(LibFilenameCombo, profile.SuggestFilenamesLibraryPromptId);
@@ -2496,6 +2609,32 @@ public partial class MainWindow : Window
         combo.SelectedIndex = 0;
     }
 
+    private static NewFolderGroupingMode GetSelectedNewFolderGroupingMode(System.Windows.Controls.ComboBox combo)
+    {
+        var tag = (combo.SelectedItem as ComboBoxItem)?.Tag as string;
+        return Enum.TryParse<NewFolderGroupingMode>(tag, out var mode) ? mode : NewFolderGroupingMode.Consolidated;
+    }
+
+    private static void SelectNewFolderGroupingMode(System.Windows.Controls.ComboBox combo, NewFolderGroupingMode mode)
+    {
+        var targetTag = mode.ToString();
+        foreach (var item in combo.Items)
+        {
+            if (item is ComboBoxItem cbi && string.Equals(cbi.Tag as string, targetTag, StringComparison.Ordinal))
+            {
+                combo.SelectedItem = cbi;
+                return;
+            }
+        }
+        combo.SelectedIndex = 0;
+    }
+
+    private void ProfAllowNewFolderCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (ProfNewFolderGroupingPanel is not null)
+            ProfNewFolderGroupingPanel.IsEnabled = ProfAllowNewFolderCheck.IsChecked == true;
+    }
+
     private void UpdateProfCustomExtPlaceholder()
     {
         if (ProfCustomExtPlaceholder is null || ProfCustomExtBox is null) return;
@@ -2599,8 +2738,10 @@ public partial class MainWindow : Window
         profile.UseMetadataInRanking = ProfUseMetadataCheck.IsChecked == true;
         profile.AllowDeeperSubfoldersAsDestinations = ProfDeeperDestCheck.IsChecked == true;
         profile.AllowNewFolderSuggestions = ProfAllowNewFolderCheck.IsChecked == true;
+        profile.NewFolderGroupingMode = GetSelectedNewFolderGroupingMode(ProfNewFolderGroupingCombo);
         profile.SuggestFilenames = ProfSuggestFilenamesCheck.IsChecked == true;
         profile.CustomInstructions = ProfInstructionsBox.Text.Trim();
+        profile.CustomInstructionsLibraryPromptId = (LibInstructionsCombo.SelectedItem as PromptTemplate)?.Id;
         profile.UnderstandFilePrompt = ProfUnderstandPromptBox.Text.Trim();
         profile.UnderstandFileLibraryPromptId = (LibUnderstandCombo.SelectedItem as PromptTemplate)?.Id;
         profile.RankDestinationsPrompt = ProfRankPromptBox.Text.Trim();
@@ -2681,6 +2822,9 @@ public partial class MainWindow : Window
     }
 
     // Prompt Library handlers
+    private void LoadInstructionsLibBtn_Click(object sender, RoutedEventArgs e) =>
+        LoadPromptFromLibrary(LibInstructionsCombo, ProfInstructionsBox);
+
     private void LoadUnderstandLibBtn_Click(object sender, RoutedEventArgs e) =>
         LoadPromptFromLibrary(LibUnderstandCombo, ProfUnderstandPromptBox);
 
@@ -2696,6 +2840,9 @@ public partial class MainWindow : Window
         targetBox.Text = t.Body;
         SetStatus($"Loaded saved prompt \"{t.Name}\" into the editor.");
     }
+
+    private void UpdateInstructionsLibBtn_Click(object sender, RoutedEventArgs e) =>
+        UpdateSelectedPromptInLibrary(PromptTaskType.RankingInstructions, LibInstructionsCombo, ProfInstructionsBox);
 
     private void UpdateUnderstandLibBtn_Click(object sender, RoutedEventArgs e) =>
         UpdateSelectedPromptInLibrary(PromptTaskType.UnderstandFile, LibUnderstandCombo, ProfUnderstandPromptBox);
@@ -2737,6 +2884,9 @@ public partial class MainWindow : Window
         RefreshPromptLibraryWithSelection(taskType, updated.Id);
         SetStatus($"Updated saved prompt \"{updated.Name}\" in the Prompt Library.");
     }
+
+    private void RenameInstructionsLibBtn_Click(object sender, RoutedEventArgs e) =>
+        RenameSelectedPromptInLibrary(PromptTaskType.RankingInstructions, LibInstructionsCombo);
 
     private void RenameUnderstandLibBtn_Click(object sender, RoutedEventArgs e) =>
         RenameSelectedPromptInLibrary(PromptTaskType.UnderstandFile, LibUnderstandCombo);
@@ -2783,6 +2933,9 @@ public partial class MainWindow : Window
         SetStatus($"Renamed saved prompt \"{selected.Name}\" to \"{renamed.Name}\".");
     }
 
+    private void SaveInstructionsLibBtn_Click(object sender, RoutedEventArgs e) =>
+        SavePromptToLibrary(PromptTaskType.RankingInstructions, ProfInstructionsBox.Text);
+
     private void SaveUnderstandLibBtn_Click(object sender, RoutedEventArgs e) =>
         SavePromptToLibrary(PromptTaskType.UnderstandFile, ProfUnderstandPromptBox.Text);
 
@@ -2792,9 +2945,18 @@ public partial class MainWindow : Window
     private void SaveFilenameLibBtn_Click(object sender, RoutedEventArgs e) =>
         SavePromptToLibrary(PromptTaskType.SuggestFilenames, ProfFilenamePromptBox.Text);
 
+    private static string GetPromptTaskDisplayName(PromptTaskType taskType) => taskType switch
+    {
+        PromptTaskType.UnderstandFile => "Understand the incoming file",
+        PromptTaskType.RankDestinations => "Rank destination folders",
+        PromptTaskType.SuggestFilenames => "Suggest filenames",
+        PromptTaskType.RankingInstructions => "Plain-language ranking instructions",
+        _ => taskType.ToString()
+    };
+
     private void SavePromptToLibrary(PromptTaskType taskType, string body)
     {
-        var dlg = new TextInputDialog("Save Prompt to Library", $"Name for this {taskType} prompt:") { Owner = this };
+        var dlg = new TextInputDialog("Save Prompt to Library", $"Name for this {GetPromptTaskDisplayName(taskType)} template:") { Owner = this };
         if (dlg.ShowDialog() != true) return;
 
         var trimmedName = dlg.InputText.Trim();
@@ -2830,6 +2992,9 @@ public partial class MainWindow : Window
         SetStatus($"Saved \"{template.Name}\" to the Prompt Library.");
     }
 
+    private void DeleteInstructionsLibBtn_Click(object sender, RoutedEventArgs e) =>
+        DeletePromptTemplateWithConfirmation(LibInstructionsCombo.SelectedItem as PromptTemplate);
+
     private void DeleteUnderstandLibBtn_Click(object sender, RoutedEventArgs e) =>
         DeletePromptTemplateWithConfirmation(LibUnderstandCombo.SelectedItem as PromptTemplate);
 
@@ -2862,7 +3027,15 @@ public partial class MainWindow : Window
         RefreshPromptLibraryControls(
             selectUnderstandId: taskType == PromptTaskType.UnderstandFile ? selectedTemplateId : null,
             selectRankId: taskType == PromptTaskType.RankDestinations ? selectedTemplateId : null,
-            selectFilenameId: taskType == PromptTaskType.SuggestFilenames ? selectedTemplateId : null);
+            selectFilenameId: taskType == PromptTaskType.SuggestFilenames ? selectedTemplateId : null,
+            selectInstructionsId: taskType == PromptTaskType.RankingInstructions ? selectedTemplateId : null);
+    }
+
+    private void RestoreInstructionsDefaultBtn_Click(object sender, RoutedEventArgs e)
+    {
+        ProfInstructionsBox.Text = DefaultPrompts.RankingInstructions;
+        LibInstructionsCombo.SelectedItem = null;
+        SetStatus("Restored default 'Plain-language ranking instructions' in this profile (saved library entries preserved).");
     }
 
     private void RestoreUnderstandDefaultBtn_Click(object sender, RoutedEventArgs e)

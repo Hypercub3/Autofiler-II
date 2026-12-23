@@ -827,6 +827,174 @@ public sealed class QueueOrchestrator : IDisposable
         return !item.IsReadyToFile && item.DestinationCandidates.Any(c => c.IsProposedNewFolder);
     }
 
+    public static List<QueueItem> GetConsolidatableCohortItems(
+        IReadOnlyList<QueueItem> allQueueItems,
+        IReadOnlyCollection<string>? selectedIds = null,
+        bool scopeSingleSelectionToRoot = false)
+    {
+        if (allQueueItems.Count < 2)
+            return new List<QueueItem>();
+
+        bool explicitMultiSelect = selectedIds is { Count: >= 2 };
+        IEnumerable<QueueItem> pool = allQueueItems;
+
+        if (explicitMultiSelect)
+        {
+            pool = allQueueItems.Where(q => selectedIds!.Contains(q.Id));
+        }
+        else if (scopeSingleSelectionToRoot && selectedIds is { Count: 1 })
+        {
+            var singleId = selectedIds.First();
+            var single = allQueueItems.FirstOrDefault(q => string.Equals(q.Id, singleId, StringComparison.Ordinal));
+            if (single is null || string.IsNullOrWhiteSpace(single.RootPath))
+                return new List<QueueItem>();
+
+            var normSingleRoot = AutofilerDatabase.NormalizePath(single.RootPath);
+            pool = allQueueItems.Where(q =>
+                string.Equals(AutofilerDatabase.NormalizePath(q.RootPath), normSingleRoot, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var eligible = pool
+            .Where(q => IsEligibleForCohortConsolidation(q, explicitMultiSelect))
+            .ToList();
+
+        return eligible
+            .Where(q => !string.IsNullOrWhiteSpace(q.RootPath))
+            .GroupBy(q => AutofilerDatabase.NormalizePath(q.RootPath), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() >= 2)
+            .SelectMany(g => g)
+            .ToList();
+    }
+
+    private static bool IsEligibleForCohortConsolidation(QueueItem item, bool explicitMultiSelect)
+    {
+        if (item.IsDeferred ||
+            item.IsKeepInPlace ||
+            item.HasMissingFileError ||
+            item.Status is QueueItemStatus.Analyzing or QueueItemStatus.Filed)
+        {
+            return false;
+        }
+
+        if (!explicitMultiSelect)
+        {
+            if (item.IsManualDestinationSelection || item.IsProposedNewFolderAccepted)
+                return false;
+
+            return HasPendingProposedNewFolder(item);
+        }
+
+        // In explicit multi-select ("partial wholes"), include any proposed-folder item (even if previously accepted)
+        // as well as uncertain items that have not locked onto an existing folder on disk.
+        if (item.IsProposedNewFolderSelected || item.DestinationCandidates.Any(c => c.IsProposedNewFolder))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(item.PlannedDestinationFolder) && !Directory.Exists(item.PlannedDestinationFolder))
+            return true;
+
+        return !item.IsReadyToFile && item.DestinationCandidates.Count > 0;
+    }
+
+    public async Task<CohortConsolidationResult> ConsolidateProposedFoldersAsync(
+        IEnumerable<string>? selectedQueueItemIds = null,
+        bool scopeSingleSelectionToRoot = false,
+        CancellationToken ct = default)
+    {
+        var selectedSet = selectedQueueItemIds?
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.Ordinal);
+        bool explicitMultiSelect = selectedSet is { Count: >= 2 };
+
+        var allItems = _db.GetQueueItems();
+        var targets = GetConsolidatableCohortItems(allItems, selectedSet, scopeSingleSelectionToRoot);
+        if (targets.Count < 2)
+        {
+            return new CohortConsolidationResult
+            {
+                EligibleItemCount = targets.Count,
+                SummaryMessage = "Select at least 2 items with proposed folders in the same root folder to consolidate."
+            };
+        }
+
+        var fallbackProfile = GetActiveProfile();
+        int totalEligible = 0;
+        int totalUpdated = 0;
+        int totalFoldersBefore = 0;
+        int totalFoldersAfter = 0;
+
+        var byRoot = targets
+            .GroupBy(q => AutofilerDatabase.NormalizePath(q.RootPath), StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var rootGroup in byRoot)
+        {
+            ct.ThrowIfCancellationRequested();
+            var groupItems = rootGroup.ToList();
+            if (groupItems.Count < 2)
+                continue;
+
+            var primaryProfileId = groupItems
+                .Select(i => i.ProfileId)
+                .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id));
+            var profile = (!string.IsNullOrWhiteSpace(primaryProfileId) ? _db.GetProfile(primaryProfileId) : null)
+                ?? fallbackProfile;
+
+            // Ensure new folder suggestions are allowed when user explicitly asks to consolidate proposed folders
+            var effectiveProfile = profile.AllowNewFolderSuggestions
+                ? profile
+                : CloneWithNewFoldersEnabled(profile);
+
+            var subResult = await ConsolidateCohortForRootInternalAsync(
+                rootGroup.Key,
+                effectiveProfile,
+                groupItems.Select(g => g.Id).ToHashSet(StringComparer.Ordinal),
+                aggressiveManualMerge: true,
+                allowReassignAcceptedSelection: explicitMultiSelect,
+                ct);
+
+            totalEligible += subResult.EligibleItemCount;
+            totalUpdated += subResult.UpdatedItemCount;
+            totalFoldersBefore += subResult.DistinctProposedFoldersBefore;
+            totalFoldersAfter += subResult.DistinctProposedFoldersAfter;
+        }
+
+        string summary;
+        if (totalEligible < 2)
+        {
+            summary = "Not enough eligible proposed-folder items to consolidate.";
+        }
+        else if (totalFoldersBefore > totalFoldersAfter && totalFoldersAfter > 0)
+        {
+            summary = $"Consolidated proposed folders from {totalFoldersBefore} down to {totalFoldersAfter} across {totalEligible} files.";
+        }
+        else if (totalUpdated > 0)
+        {
+            summary = $"Refined cohort folder proposals ({totalFoldersAfter} proposed folder(s) across {totalEligible} files).";
+        }
+        else
+        {
+            summary = $"Proposed folders are already consolidated ({totalFoldersAfter} folder(s) across {totalEligible} files).";
+        }
+
+        return new CohortConsolidationResult
+        {
+            EligibleItemCount = totalEligible,
+            UpdatedItemCount = totalUpdated,
+            DistinctProposedFoldersBefore = totalFoldersBefore,
+            DistinctProposedFoldersAfter = totalFoldersAfter,
+            SummaryMessage = summary
+        };
+    }
+
+    private static FilingProfile CloneWithNewFoldersEnabled(FilingProfile source)
+    {
+        var copy = source.Clone();
+        copy.AllowNewFolderSuggestions = true;
+        if (copy.NewFolderGroupingMode == NewFolderGroupingMode.Individual)
+            copy.NewFolderGroupingMode = NewFolderGroupingMode.Consolidated;
+        return copy;
+    }
+
     public int AcceptProposedNewFoldersBulk(IEnumerable<string> queueItemIds)
     {
         var ids = new HashSet<string>(queueItemIds);
@@ -1371,10 +1539,26 @@ public sealed class QueueOrchestrator : IDisposable
                 entry.PreserveManual,
                 currentIndex: i + 1,
                 totalCount: staged.Count,
+                batchStaged: staged,
                 ct: ct);
             if (analyzed is not null)
                 results.Add(analyzed);
         }
+
+        if (results.Count >= 2 && !ct.IsCancellationRequested)
+        {
+            await TryAutoConsolidateBatchCohortsAsync(staged, results, ct);
+            lock (_enqueueGate)
+            {
+                for (int i = 0; i < results.Count; i++)
+                {
+                    var refreshed = _db.GetQueueItem(results[i].Id);
+                    if (refreshed is not null)
+                        results[i] = refreshed;
+                }
+            }
+        }
+
         return results;
     }
 
@@ -1384,7 +1568,8 @@ public sealed class QueueOrchestrator : IDisposable
         bool preserveManual,
         int currentIndex,
         int totalCount,
-        CancellationToken ct)
+        IReadOnlyList<StagedAnalysisEntry>? batchStaged = null,
+        CancellationToken ct = default)
     {
         await _analysisLock.WaitAsync(ct);
         CancellationTokenSource? linkedCts = null;
@@ -1410,6 +1595,7 @@ public sealed class QueueOrchestrator : IDisposable
 
             var effectiveProfile = _db.GetProfile(working.ProfileId) ?? fallbackProfile;
             bool effectivePreserveManual = preserveManual || working.IsManualDestinationSelection || working.IsKeepInPlace;
+            var batchContext = BuildBatchAnalysisContext(working, effectiveProfile, batchStaged);
 
             // Snapshot user-editable fields right before analysis starts so concurrent UI decisions survive
             var prePlannedFileName = working.PlannedFileName;
@@ -1434,6 +1620,7 @@ public sealed class QueueOrchestrator : IDisposable
                         working,
                         effectiveProfile,
                         preserveManualDestination: effectivePreserveManual,
+                        batchContext: batchContext,
                         ct: itemToken),
                     itemToken);
             }
@@ -1511,6 +1698,446 @@ public sealed class QueueOrchestrator : IDisposable
                 try { _analysisLock.Release(); } catch (ObjectDisposedException) { }
             }
         }
+    }
+
+    private BatchAnalysisContext? BuildBatchAnalysisContext(
+        QueueItem working,
+        FilingProfile profile,
+        IReadOnlyList<StagedAnalysisEntry>? batchStaged)
+    {
+        if (!profile.AllowNewFolderSuggestions ||
+            profile.NewFolderGroupingMode == NewFolderGroupingMode.Individual ||
+            string.IsNullOrWhiteSpace(working.RootPath))
+        {
+            return null;
+        }
+
+        var normRoot = AutofilerDatabase.NormalizePath(working.RootPath);
+        List<QueueItem> sameRootQueue;
+        lock (_enqueueGate)
+        {
+            sameRootQueue = _db.GetQueueItems()
+                .Where(q => !string.Equals(q.Id, working.Id, StringComparison.Ordinal) &&
+                            q.Status != QueueItemStatus.Filed &&
+                            string.Equals(AutofilerDatabase.NormalizePath(q.RootPath), normRoot, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        var pendingFolders = BuildPendingProposedFolders(normRoot, sameRootQueue, excludeItemIds: null);
+        var siblings = new List<BatchSiblingSnapshot>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            AutofilerDatabase.NormalizePath(working.CurrentFullPath)
+        };
+
+        foreach (var q in sameRootQueue)
+        {
+            var normFile = AutofilerDatabase.NormalizePath(q.CurrentFullPath);
+            if (!seenPaths.Add(normFile))
+                continue;
+
+            siblings.Add(new BatchSiblingSnapshot
+            {
+                FileName = q.OriginalFileName,
+                Extension = Path.GetExtension(q.OriginalFileName),
+                UnderstandingSummary = q.FileUnderstandingSummary
+            });
+        }
+
+        if (batchStaged is not null)
+        {
+            foreach (var s in batchStaged)
+            {
+                if (string.Equals(s.Item.Id, working.Id, StringComparison.Ordinal))
+                    continue;
+                if (!string.Equals(AutofilerDatabase.NormalizePath(s.Item.RootPath), normRoot, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var normFile = AutofilerDatabase.NormalizePath(s.Item.CurrentFullPath);
+                if (!seenPaths.Add(normFile))
+                    continue;
+
+                siblings.Add(new BatchSiblingSnapshot
+                {
+                    FileName = s.Item.OriginalFileName,
+                    Extension = Path.GetExtension(s.Item.OriginalFileName)
+                });
+            }
+        }
+
+        if (pendingFolders.Count == 0 && siblings.Count == 0)
+            return null;
+
+        return new BatchAnalysisContext
+        {
+            GroupingMode = profile.NewFolderGroupingMode,
+            PendingProposedFolders = pendingFolders,
+            SiblingFiles = siblings
+        };
+    }
+
+    private static List<PendingProposedFolderSnapshot> BuildPendingProposedFolders(
+        string normRoot,
+        IEnumerable<QueueItem> sameRootItems,
+        HashSet<string>? excludeItemIds,
+        bool onlyUserAnchored = false)
+    {
+        var map = new Dictionary<string, PendingProposedFolderSnapshot>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var q in sameRootItems)
+        {
+            if (excludeItemIds is not null && excludeItemIds.Contains(q.Id))
+                continue;
+            if (q.IsKeepInPlace || q.IsDeferred || q.Status is QueueItemStatus.Analyzing or QueueItemStatus.Error or QueueItemStatus.Filed)
+                continue;
+
+            string? fullPath = null;
+            string? relPath = null;
+            bool isAnchored = false;
+
+            if ((q.IsManualDestinationSelection || q.IsProposedNewFolderSelected) &&
+                !string.IsNullOrWhiteSpace(q.PlannedDestinationFolder))
+            {
+                var normDest = AutofilerDatabase.NormalizePath(q.PlannedDestinationFolder);
+                if (!Directory.Exists(normDest) && TryGetRelativeSubfolder(normRoot, normDest, out var subRel))
+                {
+                    fullPath = normDest;
+                    relPath = subRel;
+                    isAnchored = q.IsManualDestinationSelection || q.IsProposedNewFolderAccepted;
+                }
+            }
+            else if (!onlyUserAnchored)
+            {
+                var topProposed = q.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+                if (topProposed is not null && !string.IsNullOrWhiteSpace(topProposed.FolderPath))
+                {
+                    var normDest = AutofilerDatabase.NormalizePath(topProposed.FolderPath);
+                    if (!Directory.Exists(normDest) && TryGetRelativeSubfolder(normRoot, normDest, out var subRel))
+                    {
+                        fullPath = normDest;
+                        relPath = subRel;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(fullPath) || string.IsNullOrWhiteSpace(relPath))
+                continue;
+            if (onlyUserAnchored && !isAnchored)
+                continue;
+
+            var compKey = FileAnalysisService.BuildFolderComparisonKey(relPath);
+            if (string.IsNullOrEmpty(compKey))
+                compKey = fullPath;
+
+            if (map.TryGetValue(compKey, out var existing))
+            {
+                if (isAnchored && !existing.IsUserAnchored)
+                {
+                    existing.RelativePath = relPath;
+                    existing.FullPath = fullPath;
+                    existing.IsUserAnchored = true;
+                }
+                if (!existing.AssignedFileNames.Contains(q.OriginalFileName, StringComparer.OrdinalIgnoreCase))
+                    existing.AssignedFileNames.Add(q.OriginalFileName);
+            }
+            else
+            {
+                map[compKey] = new PendingProposedFolderSnapshot
+                {
+                    RelativePath = relPath,
+                    FullPath = fullPath,
+                    IsUserAnchored = isAnchored,
+                    AssignedFileNames = new List<string> { q.OriginalFileName }
+                };
+            }
+        }
+
+        return map.Values
+            .OrderByDescending(p => p.IsUserAnchored)
+            .ThenByDescending(p => p.AssignedFileNames.Count)
+            .ThenBy(p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static bool TryGetRelativeSubfolder(string normRoot, string normTarget, out string relativePath)
+    {
+        var prefix = normRoot + Path.DirectorySeparatorChar;
+        if (normTarget.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && normTarget.Length > prefix.Length)
+        {
+            relativePath = normTarget[prefix.Length..];
+            return true;
+        }
+
+        relativePath = string.Empty;
+        return false;
+    }
+
+    private async Task TryAutoConsolidateBatchCohortsAsync(
+        IReadOnlyList<StagedAnalysisEntry> staged,
+        IReadOnlyList<QueueItem> analyzedResults,
+        CancellationToken ct)
+    {
+        var groups = analyzedResults
+            .Where(r => !string.IsNullOrWhiteSpace(r.RootPath))
+            .GroupBy(r => (NormRoot: AutofilerDatabase.NormalizePath(r.RootPath), r.ProfileId))
+            .ToList();
+
+        foreach (var grp in groups)
+        {
+            ct.ThrowIfCancellationRequested();
+            var profile = _db.GetProfile(grp.Key.ProfileId)
+                ?? staged.FirstOrDefault(s => string.Equals(s.Profile.Id, grp.Key.ProfileId, StringComparison.Ordinal))?.Profile
+                ?? GetActiveProfile();
+
+            if (!profile.AllowNewFolderSuggestions || profile.NewFolderGroupingMode == NewFolderGroupingMode.Individual)
+                continue;
+
+            List<QueueItem> eligibleInRoot;
+            lock (_enqueueGate)
+            {
+                eligibleInRoot = _db.GetQueueItems()
+                    .Where(q => string.Equals(AutofilerDatabase.NormalizePath(q.RootPath), grp.Key.NormRoot, StringComparison.OrdinalIgnoreCase) &&
+                                IsEligibleForCohortConsolidation(q, explicitMultiSelect: false))
+                    .ToList();
+            }
+
+            if (eligibleInRoot.Count < 2)
+                continue;
+
+            var distinctProposed = GetDistinctTopProposedFolders(eligibleInRoot);
+            if (distinctProposed.Count < 2)
+                continue;
+
+            try
+            {
+                await ConsolidateCohortForRootInternalAsync(
+                    grp.Key.NormRoot,
+                    profile,
+                    eligibleInRoot.Select(e => e.Id).ToHashSet(StringComparer.Ordinal),
+                    aggressiveManualMerge: false,
+                    allowReassignAcceptedSelection: false,
+                    ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Non-fatal: per-file analysis results are already persisted and usable
+            }
+        }
+    }
+
+    private async Task<CohortConsolidationResult> ConsolidateCohortForRootInternalAsync(
+        string normRoot,
+        FilingProfile profile,
+        HashSet<string> targetIds,
+        bool aggressiveManualMerge,
+        bool allowReassignAcceptedSelection,
+        CancellationToken ct)
+    {
+        await _analysisLock.WaitAsync(ct);
+        try
+        {
+            if (_disposed)
+                return new CohortConsolidationResult();
+
+            List<QueueItem> targetSnapshots;
+            List<PendingProposedFolderSnapshot> anchoredFolders;
+            var preState = new Dictionary<string, (string? PlannedDest, bool Manual, bool KeepInPlace, bool Accepted, bool Deferred)>(
+                StringComparer.Ordinal);
+
+            lock (_enqueueGate)
+            {
+                var sameRootAll = _db.GetQueueItems()
+                    .Where(q => string.Equals(AutofilerDatabase.NormalizePath(q.RootPath), normRoot, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                targetSnapshots = sameRootAll
+                    .Where(q => targetIds.Contains(q.Id) &&
+                                IsEligibleForCohortConsolidation(q, explicitMultiSelect: allowReassignAcceptedSelection))
+                    .ToList();
+
+                if (targetSnapshots.Count < 2)
+                {
+                    return new CohortConsolidationResult
+                    {
+                        EligibleItemCount = targetSnapshots.Count
+                    };
+                }
+
+                var snapshotIdSet = targetSnapshots.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+                anchoredFolders = BuildPendingProposedFolders(
+                    normRoot,
+                    sameRootAll,
+                    excludeItemIds: snapshotIdSet,
+                    onlyUserAnchored: true);
+
+                foreach (var q in targetSnapshots)
+                {
+                    preState[q.Id] = (
+                        q.PlannedDestinationFolder,
+                        q.IsManualDestinationSelection,
+                        q.IsKeepInPlace,
+                        q.IsProposedNewFolderAccepted,
+                        q.IsDeferred);
+                }
+            }
+
+            int beforeFolders = GetDistinctTopProposedFolders(targetSnapshots).Count;
+            RaiseAnalysisProgress($"Consolidating folders ({targetSnapshots.Count} files)...", 0, targetSnapshots.Count, isCompleted: false);
+
+            var consolidatedMap = await Task.Run(
+                () => _analysis.ConsolidateCohortItemsAsync(
+                    profile,
+                    normRoot,
+                    targetSnapshots,
+                    anchoredFolders,
+                    aggressiveManualMerge,
+                    ct),
+                ct);
+
+            int updatedCount = 0;
+            var finalItemsForCount = new List<QueueItem>(targetSnapshots.Count);
+
+            lock (_enqueueGate)
+            {
+                foreach (var snap in targetSnapshots)
+                {
+                    var latest = _db.GetQueueItem(snap.Id);
+                    if (latest is null ||
+                        latest.Status is QueueItemStatus.Filed or QueueItemStatus.Analyzing ||
+                        latest.IsDeferred)
+                    {
+                        continue;
+                    }
+
+                    var pre = preState[snap.Id];
+                    bool userModifiedConcurrently =
+                        latest.IsKeepInPlace != pre.KeepInPlace ||
+                        latest.IsDeferred != pre.Deferred ||
+                        latest.IsManualDestinationSelection != pre.Manual ||
+                        latest.IsProposedNewFolderAccepted != pre.Accepted ||
+                        !string.Equals(latest.PlannedDestinationFolder, pre.PlannedDest, StringComparison.OrdinalIgnoreCase);
+
+                    if (userModifiedConcurrently)
+                    {
+                        finalItemsForCount.Add(latest);
+                        continue;
+                    }
+
+                    if (!consolidatedMap.TryGetValue(latest.Id, out var newCandidates) || newCandidates.Count == 0)
+                    {
+                        finalItemsForCount.Add(latest);
+                        continue;
+                    }
+
+                    var oldTopPath = latest.PlannedDestinationFolder
+                        ?? latest.DestinationCandidates.FirstOrDefault()?.FolderPath;
+
+                    latest.DestinationCandidates = newCandidates;
+
+                    if (pre.Accepted && allowReassignAcceptedSelection)
+                    {
+                        var newTop = newCandidates[0];
+                        bool samePath = string.Equals(
+                            AutofilerDatabase.NormalizePath(newTop.FolderPath),
+                            AutofilerDatabase.NormalizePath(pre.PlannedDest ?? string.Empty),
+                            StringComparison.OrdinalIgnoreCase);
+
+                        if (samePath)
+                        {
+                            // Preserve accepted state when path did not change
+                            latest.PlannedDestinationFolder = newTop.FolderPath;
+                            latest.IsProposedNewFolderSelected = newTop.IsProposedNewFolder;
+                            latest.IsProposedNewFolderAccepted = true;
+                            latest.IsManualDestinationSelection = true;
+                        }
+                        else
+                        {
+                            // Path changed during explicit re-consolidation -> require explicit user approval for new folder name
+                            latest.IsManualDestinationSelection = false;
+                            latest.IsProposedNewFolderSelected = false;
+                            latest.IsProposedNewFolderAccepted = false;
+                            latest.PlannedDestinationFolder = null;
+                            FileAnalysisService.ApplyAutomaticDestinationPreselection(latest, profile);
+                        }
+                    }
+                    else if (!latest.IsManualDestinationSelection && !latest.IsKeepInPlace)
+                    {
+                        latest.IsProposedNewFolderSelected = false;
+                        latest.IsProposedNewFolderAccepted = false;
+                        latest.PlannedDestinationFolder = null;
+                        FileAnalysisService.ApplyAutomaticDestinationPreselection(latest, profile);
+                    }
+
+                    latest.RecalculateStatus();
+                    _db.SaveQueueItem(latest);
+                    finalItemsForCount.Add(latest);
+
+                    var newTopPath = latest.PlannedDestinationFolder
+                        ?? latest.DestinationCandidates.FirstOrDefault()?.FolderPath;
+                    if (!string.Equals(oldTopPath, newTopPath, StringComparison.OrdinalIgnoreCase))
+                        updatedCount++;
+                }
+
+                // Refresh local references in analyzed batch results if callers inspect returned objects
+                foreach (var snap in targetSnapshots)
+                {
+                    var latest = _db.GetQueueItem(snap.Id);
+                    if (latest is not null)
+                    {
+                        snap.DestinationCandidates = latest.DestinationCandidates;
+                        snap.PlannedDestinationFolder = latest.PlannedDestinationFolder;
+                        snap.IsManualDestinationSelection = latest.IsManualDestinationSelection;
+                        snap.IsProposedNewFolderSelected = latest.IsProposedNewFolderSelected;
+                        snap.IsProposedNewFolderAccepted = latest.IsProposedNewFolderAccepted;
+                        snap.Status = latest.Status;
+                        snap.StatusMessage = latest.StatusMessage;
+                    }
+                }
+            }
+
+            int afterFolders = GetDistinctTopProposedFolders(finalItemsForCount).Count;
+            RaiseQueueChanged();
+            RaiseAnalysisProgress("Folder consolidation complete", targetSnapshots.Count, targetSnapshots.Count, isCompleted: true);
+
+            return new CohortConsolidationResult
+            {
+                EligibleItemCount = finalItemsForCount.Count,
+                UpdatedItemCount = updatedCount,
+                DistinctProposedFoldersBefore = beforeFolders,
+                DistinctProposedFoldersAfter = afterFolders
+            };
+        }
+        finally
+        {
+            if (!_disposed)
+            {
+                try { _analysisLock.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private static HashSet<string> GetDistinctTopProposedFolders(IEnumerable<QueueItem> items)
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in items)
+        {
+            if (item.IsProposedNewFolderSelected && !string.IsNullOrWhiteSpace(item.PlannedDestinationFolder))
+            {
+                set.Add(AutofilerDatabase.NormalizePath(item.PlannedDestinationFolder));
+                continue;
+            }
+
+            var topProposed = item.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+            if (topProposed is not null && !string.IsNullOrWhiteSpace(topProposed.FolderPath))
+            {
+                set.Add(AutofilerDatabase.NormalizePath(topProposed.FolderPath));
+            }
+        }
+        return set;
     }
 
     public static (bool Eligible, double TopScore, string? SkipReason) EvaluateAutoFileEligibility(

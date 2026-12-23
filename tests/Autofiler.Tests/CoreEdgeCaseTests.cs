@@ -168,6 +168,63 @@ public sealed class CoreEdgeCaseTests : IDisposable
     }
 
     [Fact]
+    public void RankingInstructionsTemplates_SeedCrudCloneAndRestoreDefault_WorkAsExpected()
+    {
+        var dbPath = Path.Combine(_tempRoot, "ranking_instructions.db");
+        using (var db = new AutofilerDatabase(dbPath))
+        {
+            // Fresh DB seeds the built-in Standard Ranking Instructions template
+            var seeded = db.GetPromptTemplates(PromptTaskType.RankingInstructions);
+            Assert.Contains(seeded, t => t.Id == "builtin-ranking-instructions-default" && t.Body == DefaultPrompts.RankingInstructions);
+
+            var custom = new PromptTemplate
+            {
+                Name = "Academic Library Rules",
+                TaskType = PromptTaskType.RankingInstructions,
+                Body = "Prefer subject-specific subfolders over general reading folders."
+            };
+            db.SavePromptTemplate(custom);
+
+            var updated = db.UpdatePromptTemplateBody(custom.Id, "  Prefer narrow topic folders over broad ones.  ");
+            Assert.NotNull(updated);
+            Assert.Equal("Prefer narrow topic folders over broad ones.", updated!.Body);
+
+            var renamed = db.RenamePromptTemplate(custom.Id, "Math Library Rules");
+            Assert.NotNull(renamed);
+            Assert.Equal("Math Library Rules", renamed!.Name);
+
+            var profile = db.GetProfiles().First();
+            profile.CustomInstructions = updated.Body;
+            profile.CustomInstructionsLibraryPromptId = custom.Id;
+            db.SaveProfile(profile);
+
+            // Clone preserves CustomInstructionsLibraryPromptId
+            var clone = profile.Clone("Cloned Profile");
+            Assert.Equal(custom.Id, clone.CustomInstructionsLibraryPromptId);
+            Assert.Equal(updated.Body, clone.CustomInstructions);
+
+            // RestoreDefaultPrompt resets CustomInstructions and clears library link without deleting library entry
+            profile.RestoreDefaultPrompt(PromptTaskType.RankingInstructions);
+            db.SaveProfile(profile);
+
+            var reloadedProfile = db.GetProfile(profile.Id)!;
+            Assert.Equal(DefaultPrompts.RankingInstructions, reloadedProfile.CustomInstructions);
+            Assert.Null(reloadedProfile.CustomInstructionsLibraryPromptId);
+            Assert.NotNull(db.GetPromptTemplate(custom.Id));
+
+            // Deleting all RankingInstructions templates stays deleted across DB reopen
+            foreach (var entry in db.GetPromptTemplates(PromptTaskType.RankingInstructions))
+                db.DeletePromptTemplate(entry.Id);
+            Assert.Empty(db.GetPromptTemplates(PromptTaskType.RankingInstructions));
+        }
+
+        using (var reopened = new AutofilerDatabase(dbPath))
+        {
+            Assert.Empty(reopened.GetPromptTemplates(PromptTaskType.RankingInstructions));
+        }
+    }
+
+    [Fact]
     public void ExcludedFoldersAndPatterns_SkipsFilesAndDestinationsDuringScan()
     {
         var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "ExclRoot")).FullName;
@@ -1486,6 +1543,490 @@ public sealed class CoreEdgeCaseTests : IDisposable
                     return resp;
             }
             return new AiAnalysisResponse { Understanding = "Default controlled response" };
+        }
+
+        public Task<List<string>> ListModelsAsync(AiProviderType provider, string? apiKey, CancellationToken ct = default)
+            => Task.FromResult(new List<string>());
+    }
+
+    [Fact]
+    public async Task BatchInstallerCohort_PassesLiveSiblingsAndPendingFolders_AndAutoConsolidatesFragmentedProposals()
+    {
+        var dbPath = Path.Combine(_tempRoot, "cohort_installers.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new CohortAwareMockAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-cohort");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "Development and Runtimes")).FullName;
+        var vsCodeDir = Directory.CreateDirectory(Path.Combine(root, "VS Code")).FullName;
+        File.WriteAllText(Path.Combine(vsCodeDir, "VSCodeUserSetup-x64-1.97.0.exe"), "stored");
+
+        var fileSpecs = new (string Name, string InitialProposed, bool MatchesExistingVsCode)[]
+        {
+            ("VSCodeUserSetup-x64-1.98.0.exe", "VS Code", true),
+            ("CursorUserSetup-x64-3.1.05.exe", "Cursor", false),
+            ("WindsurfUserSetup-x64-1.13.5.exe", "Windsurf", false),
+            ("Codex Installer.exe", "Codex", false),
+            ("Git-2.52.0-64-bit.exe", "Git", false),
+            ("GitHubDesktopSetup-x64.exe", "GitHub Desktop", false),
+            ("SourceTreeSetup-3.4.25.exe", "Sourcetree", false),
+            ("dotnet-sdk-10.0.101-win-x64.exe", ".NET", false),
+            ("windowsdesktop-runtime-9.0.11-win-x64.exe", "Windows Desktop Runtime", false)
+        };
+
+        var paths = new List<string>();
+        foreach (var spec in fileSpecs)
+        {
+            var full = Path.Combine(root, spec.Name);
+            File.WriteAllText(full, $"Installer binary for {spec.Name}");
+            paths.Add(full);
+
+            aiClient.PerFileResponses[spec.Name] = new AiAnalysisResponse
+            {
+                Understanding = $"Windows installer for {spec.InitialProposed}",
+                Destinations = spec.MatchesExistingVsCode
+                    ? new List<AiDestinationResult>
+                    {
+                        new() { RelativePath = "VS Code", Score = 0.94, Reason = "Matches existing VS Code folder", IsProposedNewFolder = false }
+                    }
+                    : new List<AiDestinationResult>
+                    {
+                        new() { RelativePath = spec.InitialProposed, Score = 0.84, Reason = $"Per-product folder for {spec.InitialProposed}", IsProposedNewFolder = true },
+                        new() { RelativePath = "VS Code", Score = 0.25, Reason = "Existing subfolder", IsProposedNewFolder = false }
+                    },
+                Filenames = new List<AiFilenameResult>
+                {
+                    new() { SuggestedName = $"Clean {spec.Name}", Score = 0.88, Reason = "Cleaned installer name" }
+                }
+            };
+        }
+
+        aiClient.ConsolidateHandler = (items, anchors, aggressive) =>
+        {
+            var resp = new AiCohortConsolidationResponse
+            {
+                CohortFolders = new List<AiCohortFolderDefinition>
+                {
+                    new() { RelativePath = "Code Editors", Purpose = "AI and code editors" },
+                    new() { RelativePath = "Version Control", Purpose = "Git CLI and desktop Git clients" },
+                    new() { RelativePath = "Runtimes & SDKs", Purpose = ".NET SDK and desktop runtime installers" }
+                }
+            };
+
+            foreach (var item in items)
+            {
+                string groupFolder;
+                string narrower;
+                if (item.OriginalFileName.Contains("Cursor", StringComparison.OrdinalIgnoreCase) ||
+                    item.OriginalFileName.Contains("Windsurf", StringComparison.OrdinalIgnoreCase) ||
+                    item.OriginalFileName.Contains("Codex", StringComparison.OrdinalIgnoreCase))
+                {
+                    groupFolder = "Code Editors";
+                    narrower = item.CurrentCandidates[0].RelativePath;
+                }
+                else if (item.OriginalFileName.Contains("Git", StringComparison.OrdinalIgnoreCase) ||
+                         item.OriginalFileName.Contains("SourceTree", StringComparison.OrdinalIgnoreCase))
+                {
+                    groupFolder = "Version Control";
+                    narrower = item.CurrentCandidates[0].RelativePath;
+                }
+                else
+                {
+                    groupFolder = "Runtimes & SDKs";
+                    narrower = ".NET";
+                }
+
+                resp.Assignments.Add(new AiCohortItemAssignment
+                {
+                    FileIndex = item.FileIndex,
+                    FileName = item.OriginalFileName,
+                    Destinations = new List<AiDestinationResult>
+                    {
+                        new() { RelativePath = groupFolder, Score = 0.89, Reason = $"Grouped into {groupFolder} with related batch siblings.", IsProposedNewFolder = true },
+                        new() { RelativePath = narrower, Score = 0.71, Reason = $"Narrower product/subtopic option ({narrower}).", IsProposedNewFolder = true }
+                    }
+                });
+            }
+
+            return resp;
+        };
+
+        var analyzed = await orch.QueueExplicitFilesAsync(paths);
+        Assert.Equal(9, analyzed.Count);
+
+        // 1. First analyzed file received all 8 siblings in its BatchAnalysisContext; later files received pending proposed folders!
+        Assert.NotEmpty(aiClient.CapturedBatchContexts);
+        var firstCtx = aiClient.CapturedBatchContexts["VSCodeUserSetup-x64-1.98.0.exe"];
+        Assert.NotNull(firstCtx);
+        Assert.Equal(8, firstCtx!.SiblingFiles.Count);
+
+        var laterCtx = aiClient.CapturedBatchContexts["SourceTreeSetup-3.4.25.exe"];
+        Assert.NotNull(laterCtx);
+        Assert.Contains(laterCtx!.PendingProposedFolders, p => p.RelativePath == "Git" || p.RelativePath == "GitHub Desktop");
+
+        // 2. Automatic post-batch consolidation ran once for the 8 proposed-folder items (excluding Ready VS Code match)
+        Assert.Equal(1, aiClient.ConsolidateCallCount);
+        Assert.Equal(8, aiClient.LastConsolidatedItemCount);
+
+        // 3. Existing VS Code match stayed Ready, and per-file planned filenames were preserved untouched
+        var vsCodeItem = analyzed.Single(i => i.OriginalFileName == "VSCodeUserSetup-x64-1.98.0.exe");
+        Assert.Equal(QueueItemStatus.Ready, vsCodeItem.Status);
+        Assert.Equal(vsCodeDir, vsCodeItem.PlannedDestinationFolder);
+
+        foreach (var item in analyzed)
+            Assert.Equal($"Clean {item.OriginalFileName}", item.PlannedFileName);
+
+        // 4. All 8 novel items consolidated from 8 fragmented folders down to 3 shared #1 folders, with #2 narrower alternatives intact
+        var novelItems = analyzed.Where(i => i.OriginalFileName != "VSCodeUserSetup-x64-1.98.0.exe").ToList();
+        Assert.All(novelItems, i =>
+        {
+            Assert.Equal(QueueItemStatus.NeedsDecision, i.Status);
+            Assert.True(i.IsProposedNewFolderSelected);
+            Assert.False(i.IsProposedNewFolderAccepted);
+            Assert.True(i.DestinationCandidates.Count >= 3); // #1 group folder, #2 narrower option, #3 existing VS Code preserved
+        });
+
+        var distinctTopFolders = novelItems
+            .Select(i => Path.GetFileName(i.PlannedDestinationFolder!))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n)
+            .ToList();
+        Assert.Equal(new[] { "Code Editors", "Runtimes & SDKs", "Version Control" }, distinctTopFolders);
+
+        // 5. Common Suggested Folders across the 3 VCS items now reports 3/3 match on "Version Control"
+        var vcsItems = novelItems.Where(i =>
+            i.OriginalFileName.Contains("Git", StringComparison.OrdinalIgnoreCase) ||
+            i.OriginalFileName.Contains("SourceTree", StringComparison.OrdinalIgnoreCase)).ToList();
+        Assert.Equal(3, vcsItems.Count);
+        var commonVcs = QueueOrchestrator.FindCommonDestinationCandidates(vcsItems);
+        Assert.Equal("Version Control", commonVcs[0].RelativePath);
+        Assert.Equal(3, commonVcs[0].MatchCount);
+        Assert.True(commonVcs[0].IsProposedNewFolder);
+
+        // 6. Proposed folders still do not exist on disk until accepted and filed
+        Assert.False(Directory.Exists(Path.Combine(root, "Version Control")));
+        int accepted = orch.AcceptProposedNewFoldersBulk(vcsItems.Select(v => v.Id));
+        Assert.Equal(3, accepted);
+        Assert.False(Directory.Exists(Path.Combine(root, "Version Control")));
+
+        var filed = orch.FileReadyItems(vcsItems.Select(v => v.Id));
+        Assert.Equal(3, filed.SucceededCount);
+        Assert.True(Directory.Exists(Path.Combine(root, "Version Control")));
+    }
+
+    [Fact]
+    public async Task NewFolderGroupingMode_Individual_SkipsCohortConsolidation_AndSeedsCohortPromptTemplate()
+    {
+        var dbPath = Path.Combine(_tempRoot, "individual_mode.db");
+        using var db = new AutofilerDatabase(dbPath);
+
+        // Built-in Cohort-Consolidated Destination Ranking template is seeded automatically
+        var rankPrompts = db.GetPromptTemplates(PromptTaskType.RankDestinations);
+        Assert.Contains(rankPrompts, p =>
+            p.Id == "builtin-rank-cohort-consolidated" &&
+            p.Name == "Cohort-Consolidated Destination Ranking" &&
+            p.Body == DefaultPrompts.CohortConsolidatedRankDestinations);
+
+        // Legacy profile JSON without newFolderGroupingMode deserializes to Consolidated, and Clone() preserves custom mode
+        var legacyDeserialized = System.Text.Json.JsonSerializer.Deserialize<FilingProfile>("{\"name\":\"Legacy\"}");
+        Assert.NotNull(legacyDeserialized);
+        Assert.Equal(NewFolderGroupingMode.Consolidated, legacyDeserialized!.NewFolderGroupingMode);
+
+        var aiClient = new CohortAwareMockAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-individual");
+
+        var profile = orch.GetActiveProfile();
+        profile.NewFolderGroupingMode = NewFolderGroupingMode.Individual;
+        db.SaveProfile(profile);
+
+        var cloned = profile.Clone("Cloned Individual");
+        Assert.Equal(NewFolderGroupingMode.Individual, cloned.NewFolderGroupingMode);
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "IndividualRoot")).FullName;
+        var f1 = Path.Combine(root, "CursorSetup.exe");
+        var f2 = Path.Combine(root, "WindsurfSetup.exe");
+        File.WriteAllText(f1, "a");
+        File.WriteAllText(f2, "b");
+
+        aiClient.PerFileResponses["CursorSetup.exe"] = new AiAnalysisResponse
+        {
+            Understanding = "Cursor",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Cursor", Score = 0.85, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.PerFileResponses["WindsurfSetup.exe"] = new AiAnalysisResponse
+        {
+            Understanding = "Windsurf",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Windsurf", Score = 0.85, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.ConsolidateHandler = (_, _, _) => new AiCohortConsolidationResponse();
+
+        var items = await orch.QueueExplicitFilesAsync(new[] { f1, f2 });
+        Assert.Equal(2, items.Count);
+        Assert.Null(aiClient.CapturedBatchContexts["CursorSetup.exe"]);
+        Assert.Null(aiClient.CapturedBatchContexts["WindsurfSetup.exe"]);
+        Assert.Equal(0, aiClient.ConsolidateCallCount);
+        Assert.Equal(Path.Combine(root, "Cursor"), items.Single(i => i.OriginalFileName == "CursorSetup.exe").PlannedDestinationFolder);
+        Assert.Equal(Path.Combine(root, "Windsurf"), items.Single(i => i.OriginalFileName == "WindsurfSetup.exe").PlannedDestinationFolder);
+    }
+
+    [Fact]
+    public async Task CanonicalProposedFolderSnapping_ConvergesSpellingVariants_AcrossSubsequentArrivals()
+    {
+        var dbPath = Path.Combine(_tempRoot, "canonical_snap.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new CohortAwareMockAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-snap");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "SnapRoot")).FullName;
+        var f1 = Path.Combine(root, "dotnet-sdk.exe");
+        var f2 = Path.Combine(root, "python-3.13.exe");
+        var f3 = Path.Combine(root, "cursor.exe");
+        var f4 = Path.Combine(root, "windsurf.exe");
+        File.WriteAllText(f1, "1");
+        File.WriteAllText(f2, "2");
+        File.WriteAllText(f3, "3");
+        File.WriteAllText(f4, "4");
+
+        aiClient.PerFileResponses["dotnet-sdk.exe"] = new AiAnalysisResponse
+        {
+            Understanding = ".NET SDK",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Runtimes & SDKs", Score = 0.88, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.PerFileResponses["python-3.13.exe"] = new AiAnalysisResponse
+        {
+            Understanding = "Python runtime",
+            Destinations = new List<AiDestinationResult>
+            {
+                // Variant spelling: "and" instead of "&", singular "SDK", lowercase
+                new() { RelativePath = "runtimes and sdk", Score = 0.86, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.PerFileResponses["cursor.exe"] = new AiAnalysisResponse
+        {
+            Understanding = "Cursor editor",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Code Editors & IDEs", Score = 0.87, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.PerFileResponses["windsurf.exe"] = new AiAnalysisResponse
+        {
+            Understanding = "Windsurf editor",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Code Editor and IDE", Score = 0.85, IsProposedNewFolder = true }
+            }
+        };
+
+        // Queue one by one (simulating separate arrivals over time)
+        await orch.QueueExplicitFilesAsync(new[] { f1 });
+        await orch.QueueExplicitFilesAsync(new[] { f2 });
+        await orch.QueueExplicitFilesAsync(new[] { f3 });
+        await orch.QueueExplicitFilesAsync(new[] { f4 });
+
+        var queued = orch.GetQueueItems();
+        var expectedRuntimes = Path.Combine(root, "Runtimes & SDKs");
+        var expectedEditors = Path.Combine(root, "Code Editors & IDEs");
+
+        Assert.Equal(expectedRuntimes, queued.Single(q => q.OriginalFileName == "dotnet-sdk.exe").PlannedDestinationFolder);
+        Assert.Equal(expectedRuntimes, queued.Single(q => q.OriginalFileName == "python-3.13.exe").PlannedDestinationFolder);
+        Assert.Equal(expectedEditors, queued.Single(q => q.OriginalFileName == "cursor.exe").PlannedDestinationFolder);
+        Assert.Equal(expectedEditors, queued.Single(q => q.OriginalFileName == "windsurf.exe").PlannedDestinationFolder);
+    }
+
+    [Fact]
+    public async Task ManualConsolidateProposedFolders_SupportsPartialWholes_AnchorsManualChoices_AndResetsChangedAcceptedProposal()
+    {
+        var dbPath = Path.Combine(_tempRoot, "manual_consolidate.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new CohortAwareMockAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-manual-consolidate");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "PartialWholeRoot")).FullName;
+        var names = new[] { "Git.exe", "GitHubDesktop.exe", "SourceTree.exe", "Cursor.exe", "Windsurf.exe" };
+        foreach (var n in names)
+        {
+            var p = Path.Combine(root, n);
+            File.WriteAllText(p, n);
+            var folder = Path.GetFileNameWithoutExtension(n);
+            aiClient.PerFileResponses[n] = new AiAnalysisResponse
+            {
+                Understanding = $"Installer for {folder}",
+                Destinations = new List<AiDestinationResult>
+                {
+                    new() { RelativePath = folder, Score = 0.85, IsProposedNewFolder = true }
+                }
+            };
+        }
+
+        // Queue one-by-one so each starts with its own separate proposed folder
+        foreach (var n in names)
+            await orch.QueueExplicitFilesAsync(new[] { Path.Combine(root, n) });
+
+        var initial = orch.GetQueueItems();
+        var gitItem = initial.Single(q => q.OriginalFileName == "Git.exe");
+        var ghItem = initial.Single(q => q.OriginalFileName == "GitHubDesktop.exe");
+        var stItem = initial.Single(q => q.OriginalFileName == "SourceTree.exe");
+        var cursorItem = initial.Single(q => q.OriginalFileName == "Cursor.exe");
+        var windsurfItem = initial.Single(q => q.OriginalFileName == "Windsurf.exe");
+
+        // User accepts "GitHubDesktop" first, and sets a custom anchored folder "AI Editors" on Cursor
+        orch.AcceptProposedNewFolder(ghItem.Id);
+        Assert.Equal(QueueItemStatus.Ready, orch.GetQueueItem(ghItem.Id)!.Status);
+
+        orch.SetDestinationPathBulk(new[] { cursorItem.Id }, "AI Editors");
+        Assert.Equal(QueueItemStatus.Ready, orch.GetQueueItem(cursorItem.Id)!.Status);
+
+        // 1. Explicit partial-whole consolidation on the 3 VCS items (including previously accepted ghItem!)
+        List<PendingProposedFolderSnapshot>? capturedAnchors = null;
+        aiClient.ConsolidateHandler = (items, anchors, aggressive) =>
+        {
+            capturedAnchors = anchors;
+            Assert.True(aggressive);
+            return new AiCohortConsolidationResponse
+            {
+                CohortFolders = new List<AiCohortFolderDefinition>
+                {
+                    new() { RelativePath = "Version Control", Purpose = "Git tools" }
+                },
+                Assignments = items.Select(i => new AiCohortItemAssignment
+                {
+                    FileIndex = i.FileIndex,
+                    FileName = i.OriginalFileName,
+                    Destinations = new List<AiDestinationResult>
+                    {
+                        new() { RelativePath = "Version Control", Score = 0.90, Reason = "Merged VCS tools", IsProposedNewFolder = true }
+                    }
+                }).ToList()
+            };
+        };
+
+        var partialResult = await orch.ConsolidateProposedFoldersAsync(new[] { gitItem.Id, ghItem.Id, stItem.Id });
+        Assert.Equal(3, partialResult.EligibleItemCount);
+        Assert.Equal(3, partialResult.DistinctProposedFoldersBefore);
+        Assert.Equal(1, partialResult.DistinctProposedFoldersAfter);
+
+        // Cursor's user-anchored "AI Editors" was passed as an anchor and neither Cursor nor Windsurf was modified!
+        Assert.NotNull(capturedAnchors);
+        Assert.Contains(capturedAnchors!, a => a.RelativePath == "AI Editors" && a.IsUserAnchored);
+        Assert.Equal(Path.Combine(root, "AI Editors"), orch.GetQueueItem(cursorItem.Id)!.PlannedDestinationFolder);
+        Assert.Equal(QueueItemStatus.Ready, orch.GetQueueItem(cursorItem.Id)!.Status);
+        Assert.Equal(Path.Combine(root, "Windsurf"), orch.GetQueueItem(windsurfItem.Id)!.PlannedDestinationFolder);
+
+        // All 3 VCS items now point to "Version Control", and ghItem reset to NeedsDecision because its proposed folder name changed!
+        foreach (var id in new[] { gitItem.Id, ghItem.Id, stItem.Id })
+        {
+            var reloaded = orch.GetQueueItem(id)!;
+            Assert.Equal(Path.Combine(root, "Version Control"), reloaded.PlannedDestinationFolder);
+            Assert.False(reloaded.IsProposedNewFolderAccepted);
+            Assert.Equal(QueueItemStatus.NeedsDecision, reloaded.Status);
+        }
+    }
+
+    [Fact]
+    public async Task LocalEvidenceEngine_OfflineCohort_ConsolidatesRelatedFilesWithoutApiKey()
+    {
+        var dbPath = Path.Combine(_tempRoot, "offline_cohort.db");
+        using var db = new AutofilerDatabase(dbPath);
+        using var orch = new QueueOrchestrator(db); // No API key configured -> uses LocalEvidenceEngine
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "OfflineRoot")).FullName;
+        var f1 = Path.Combine(root, "dotnet-sdk-10.0-win-x64.txt");
+        var f2 = Path.Combine(root, "dotnet-runtime-9.0-win-x64.txt");
+        var f3 = Path.Combine(root, "apiary_hive_inspection.txt");
+        var f4 = Path.Combine(root, "apiary_queen_schedule.txt");
+
+        File.WriteAllText(f1, "Dotnet SDK compiler toolchain");
+        File.WriteAllText(f2, "Dotnet desktop runtime libraries");
+        File.WriteAllText(f3, "Apiary hive inspection notes and frames");
+        File.WriteAllText(f4, "Apiary queen rearing schedule and colonies");
+
+        var queued = await orch.QueueExplicitFilesAsync(new[] { f1, f2, f3, f4 });
+        Assert.Equal(4, queued.Count);
+
+        var dotnet1 = queued.Single(q => q.OriginalFileName == "dotnet-sdk-10.0-win-x64.txt");
+        var dotnet2 = queued.Single(q => q.OriginalFileName == "dotnet-runtime-9.0-win-x64.txt");
+        var apiary1 = queued.Single(q => q.OriginalFileName == "apiary_hive_inspection.txt");
+        var apiary2 = queued.Single(q => q.OriginalFileName == "apiary_queen_schedule.txt");
+
+        // Each related pair shares the exact same proposed folder instead of 4 separate folders
+        Assert.Equal(dotnet1.PlannedDestinationFolder, dotnet2.PlannedDestinationFolder);
+        Assert.Equal(apiary1.PlannedDestinationFolder, apiary2.PlannedDestinationFolder);
+        Assert.NotEqual(dotnet1.PlannedDestinationFolder, apiary1.PlannedDestinationFolder);
+    }
+
+    private sealed class CohortAwareMockAiClient : IAiProviderClient
+    {
+        public Dictionary<string, AiAnalysisResponse> PerFileResponses { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, BatchAnalysisContext?> CapturedBatchContexts { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Func<List<CohortConsolidationItem>, List<PendingProposedFolderSnapshot>, bool, AiCohortConsolidationResponse?>? ConsolidateHandler { get; set; }
+        public int ConsolidateCallCount { get; private set; }
+        public int LastConsolidatedItemCount { get; private set; }
+
+        public Task<AiAnalysisResponse> AnalyzeAsync(
+            AiProviderType provider,
+            string apiKey,
+            string model,
+            FilingProfile profile,
+            FileEvidence evidence,
+            string rootPath,
+            List<DestinationFolderSnapshot> candidateFolders,
+            CancellationToken ct = default)
+            => AnalyzeAsync(provider, apiKey, model, profile, evidence, rootPath, candidateFolders, null, ct);
+
+        public Task<AiAnalysisResponse> AnalyzeAsync(
+            AiProviderType provider,
+            string apiKey,
+            string model,
+            FilingProfile profile,
+            FileEvidence evidence,
+            string rootPath,
+            List<DestinationFolderSnapshot> candidateFolders,
+            BatchAnalysisContext? batchContext,
+            CancellationToken ct = default)
+        {
+            lock (CapturedBatchContexts)
+            {
+                CapturedBatchContexts[evidence.FileName] = batchContext;
+            }
+
+            if (PerFileResponses.TryGetValue(evidence.FileName, out var resp))
+                return Task.FromResult(resp);
+
+            return Task.FromResult(new AiAnalysisResponse { Understanding = "Mock understanding" });
+        }
+
+        public Task<AiCohortConsolidationResponse?> ConsolidateCohortAsync(
+            AiProviderType provider,
+            string apiKey,
+            string model,
+            FilingProfile profile,
+            string rootPath,
+            List<DestinationFolderSnapshot> existingFolders,
+            List<PendingProposedFolderSnapshot> anchoredNewFolders,
+            List<CohortConsolidationItem> items,
+            bool aggressiveManualMerge,
+            CancellationToken ct = default)
+        {
+            if (ConsolidateHandler is null)
+                return Task.FromResult<AiCohortConsolidationResponse?>(null);
+
+            ConsolidateCallCount++;
+            LastConsolidatedItemCount = items.Count;
+            return Task.FromResult(ConsolidateHandler(items, anchoredNewFolders, aggressiveManualMerge));
         }
 
         public Task<List<string>> ListModelsAsync(AiProviderType provider, string? apiKey, CancellationToken ct = default)

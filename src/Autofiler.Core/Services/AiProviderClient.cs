@@ -45,6 +45,36 @@ public sealed class AiFilenameResult
     public string Reason { get; set; } = string.Empty;
 }
 
+public sealed class AiCohortConsolidationResponse
+{
+    [JsonPropertyName("cohortFolders")]
+    public List<AiCohortFolderDefinition> CohortFolders { get; set; } = new();
+
+    [JsonPropertyName("assignments")]
+    public List<AiCohortItemAssignment> Assignments { get; set; } = new();
+}
+
+public sealed class AiCohortFolderDefinition
+{
+    [JsonPropertyName("relativePath")]
+    public string RelativePath { get; set; } = string.Empty;
+
+    [JsonPropertyName("purpose")]
+    public string Purpose { get; set; } = string.Empty;
+}
+
+public sealed class AiCohortItemAssignment
+{
+    [JsonPropertyName("fileIndex")]
+    public int FileIndex { get; set; }
+
+    [JsonPropertyName("fileName")]
+    public string FileName { get; set; } = string.Empty;
+
+    [JsonPropertyName("destinations")]
+    public List<AiDestinationResult> Destinations { get; set; } = new();
+}
+
 public sealed class ModelListResult
 {
     public List<string> Models { get; init; } = new();
@@ -63,6 +93,31 @@ public interface IAiProviderClient
         string rootPath,
         List<DestinationFolderSnapshot> candidateFolders,
         CancellationToken ct = default);
+
+    Task<AiAnalysisResponse> AnalyzeAsync(
+        AiProviderType provider,
+        string apiKey,
+        string model,
+        FilingProfile profile,
+        FileEvidence evidence,
+        string rootPath,
+        List<DestinationFolderSnapshot> candidateFolders,
+        BatchAnalysisContext? batchContext,
+        CancellationToken ct = default)
+        => AnalyzeAsync(provider, apiKey, model, profile, evidence, rootPath, candidateFolders, ct);
+
+    Task<AiCohortConsolidationResponse?> ConsolidateCohortAsync(
+        AiProviderType provider,
+        string apiKey,
+        string model,
+        FilingProfile profile,
+        string rootPath,
+        List<DestinationFolderSnapshot> existingFolders,
+        List<PendingProposedFolderSnapshot> anchoredNewFolders,
+        List<CohortConsolidationItem> items,
+        bool aggressiveManualMerge,
+        CancellationToken ct = default)
+        => Task.FromResult<AiCohortConsolidationResponse?>(null);
 
     Task<List<string>> ListModelsAsync(
         AiProviderType provider,
@@ -110,7 +165,7 @@ public sealed class AiProviderClient : IAiProviderClient
             .ToList();
     }
 
-    public async Task<AiAnalysisResponse> AnalyzeAsync(
+    public Task<AiAnalysisResponse> AnalyzeAsync(
         AiProviderType provider,
         string apiKey,
         string model,
@@ -119,21 +174,23 @@ public sealed class AiProviderClient : IAiProviderClient
         string rootPath,
         List<DestinationFolderSnapshot> candidateFolders,
         CancellationToken ct = default)
-    {
-        var systemPrompt = BuildSystemPrompt(profile);
-        var userPrompt = BuildUserPrompt(profile, evidence, rootPath, candidateFolders);
+        => AnalyzeAsync(provider, apiKey, model, profile, evidence, rootPath, candidateFolders, batchContext: null, ct);
 
-        string rawJson = provider switch
-        {
-            AiProviderType.OpenAI => await CallOpenAiCompatibleAsync(
-                "https://api.openai.com/v1/chat/completions", apiKey, model, systemPrompt, userPrompt, null, ct),
-            AiProviderType.OpenRouter => await CallOpenAiCompatibleAsync(
-                "https://openrouter.ai/api/v1/chat/completions", apiKey, model, systemPrompt, userPrompt,
-                new Dictionary<string, string> { ["HTTP-Referer"] = "https://autofiler.local", ["X-Title"] = "Autofiler II" }, ct),
-            AiProviderType.Google => await CallGeminiAsync(apiKey, model, systemPrompt, userPrompt, ct),
-            AiProviderType.Anthropic => await CallAnthropicAsync(apiKey, model, systemPrompt, userPrompt, ct),
-            _ => throw new NotSupportedException($"Unsupported AI provider: {provider}")
-        };
+    public async Task<AiAnalysisResponse> AnalyzeAsync(
+        AiProviderType provider,
+        string apiKey,
+        string model,
+        FilingProfile profile,
+        FileEvidence evidence,
+        string rootPath,
+        List<DestinationFolderSnapshot> candidateFolders,
+        BatchAnalysisContext? batchContext,
+        CancellationToken ct = default)
+    {
+        var systemPrompt = BuildSystemPrompt(profile, batchContext);
+        var userPrompt = BuildUserPrompt(profile, evidence, rootPath, candidateFolders, batchContext);
+
+        string rawJson = await SendChatJsonAsync(provider, apiKey, model, systemPrompt, userPrompt, maxTokens: 1600, ct);
 
         var extracted = ExtractJsonObject(rawJson);
         var parsed = JsonSerializer.Deserialize<AiAnalysisResponse>(extracted, JsonOpts);
@@ -143,7 +200,62 @@ public sealed class AiProviderClient : IAiProviderClient
         return parsed;
     }
 
-    private static string BuildSystemPrompt(FilingProfile profile)
+    public async Task<AiCohortConsolidationResponse?> ConsolidateCohortAsync(
+        AiProviderType provider,
+        string apiKey,
+        string model,
+        FilingProfile profile,
+        string rootPath,
+        List<DestinationFolderSnapshot> existingFolders,
+        List<PendingProposedFolderSnapshot> anchoredNewFolders,
+        List<CohortConsolidationItem> items,
+        bool aggressiveManualMerge,
+        CancellationToken ct = default)
+    {
+        if (items.Count < 2)
+            return null;
+
+        var systemPrompt = BuildCohortConsolidationSystemPrompt(profile, aggressiveManualMerge);
+        var userPrompt = BuildCohortConsolidationUserPrompt(
+            profile,
+            rootPath,
+            existingFolders,
+            anchoredNewFolders,
+            items,
+            aggressiveManualMerge);
+
+        string rawJson = await SendChatJsonAsync(provider, apiKey, model, systemPrompt, userPrompt, maxTokens: 4096, ct);
+        var extracted = ExtractJsonObject(rawJson);
+        var parsed = JsonSerializer.Deserialize<AiCohortConsolidationResponse>(extracted, JsonOpts);
+        if (parsed is null)
+            throw new InvalidOperationException("AI provider returned an unreadable cohort consolidation payload.");
+
+        return parsed;
+    }
+
+    private Task<string> SendChatJsonAsync(
+        AiProviderType provider,
+        string apiKey,
+        string model,
+        string systemPrompt,
+        string userPrompt,
+        int maxTokens,
+        CancellationToken ct)
+    {
+        return provider switch
+        {
+            AiProviderType.OpenAI => CallOpenAiCompatibleAsync(
+                "https://api.openai.com/v1/chat/completions", apiKey, model, systemPrompt, userPrompt, null, ct),
+            AiProviderType.OpenRouter => CallOpenAiCompatibleAsync(
+                "https://openrouter.ai/api/v1/chat/completions", apiKey, model, systemPrompt, userPrompt,
+                new Dictionary<string, string> { ["HTTP-Referer"] = "https://autofiler.local", ["X-Title"] = "Autofiler II" }, ct),
+            AiProviderType.Google => CallGeminiAsync(apiKey, model, systemPrompt, userPrompt, ct),
+            AiProviderType.Anthropic => CallAnthropicAsync(apiKey, model, systemPrompt, userPrompt, maxTokens, ct),
+            _ => throw new NotSupportedException($"Unsupported AI provider: {provider}")
+        };
+    }
+
+    private static string BuildSystemPrompt(FilingProfile profile, BatchAnalysisContext? batchContext)
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are Autofiler II's file organization assistant. Return ONLY valid JSON matching the schema below.");
@@ -166,6 +278,28 @@ public sealed class AiProviderClient : IAiProviderClient
             sb.AppendLine(profile.CustomInstructions);
             sb.AppendLine();
         }
+
+        if (profile.AllowNewFolderSuggestions &&
+            batchContext is not null &&
+            batchContext.GroupingMode != NewFolderGroupingMode.Individual &&
+            (batchContext.PendingProposedFolders.Count > 0 || batchContext.SiblingFiles.Count > 0))
+        {
+            sb.AppendLine("### Cohort folder grouping policy (batch-aware new folders)");
+            sb.AppendLine("- Apply any 'most specific matching folder' preference strictly to EXISTING destination folders on disk.");
+            if (batchContext.GroupingMode == NewFolderGroupingMode.Consolidated)
+            {
+                sb.AppendLine("- Mode: CONSOLIDATED GROUPS. Treat this file and its batch/queue siblings as a single collection to organize into the FEWEST meaningful folders.");
+                sb.AppendLine("- Avoid creating isolated 1-file or narrow per-product folders when related sibling files share a functional category, domain, or tool family (e.g., prefer a shared 'Version Control', 'Code Editors', or 'Runtimes & SDKs' folder over separate one-off product folders).");
+            }
+            else
+            {
+                sb.AppendLine("- Mode: BALANCED COHORTS. Group related files into shared category folders by default; propose a dedicated narrower folder only when 2 or more files in the batch/queue clearly belong to that specific product, project, or subtopic.");
+            }
+            sb.AppendLine("- Whenever this file fits any entry in 'Pending proposed folders already in queue', reuse that EXACT relativePath (with isProposedNewFolder=true) rather than inventing a synonymous or slightly reworded folder name.");
+            sb.AppendLine("- If proposing multiple folder candidates (e.g., 2-3 paths), rank the shared consolidated group folder FIRST (#1) across all related files, and use #2/#3 for consistent narrower (app/subtopic) or broader category alternatives.");
+            sb.AppendLine();
+        }
+
         sb.AppendLine("Strict rules:");
         sb.AppendLine("- For existing destination folders, use ONLY the exact relativePath provided.");
         sb.AppendLine("- Never add automatic document creation dates to proposed folder names.");
@@ -190,11 +324,14 @@ public sealed class AiProviderClient : IAiProviderClient
         FilingProfile profile,
         FileEvidence evidence,
         string rootPath,
-        List<DestinationFolderSnapshot> candidateFolders)
+        List<DestinationFolderSnapshot> candidateFolders,
+        BatchAnalysisContext? batchContext)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"Root folder: {rootPath}");
         sb.AppendLine($"Allow proposing a new folder: {profile.AllowNewFolderSuggestions}");
+        if (profile.AllowNewFolderSuggestions)
+            sb.AppendLine($"New folder grouping mode: {profile.NewFolderGroupingMode}");
         sb.AppendLine($"Suggest filenames: {profile.SuggestFilenames}");
         sb.AppendLine();
         sb.AppendLine("Incoming file evidence:");
@@ -227,12 +364,185 @@ public sealed class AiProviderClient : IAiProviderClient
 
         sb.AppendLine();
         sb.AppendLine("Existing candidate destination folders (path and stored filenames only):");
-        foreach (var folder in candidateFolders.Take(80))
+        if (candidateFolders.Count == 0)
         {
-            var filesSummary = folder.StoredFileNames.Count == 0
-                ? "(empty)"
-                : string.Join(", ", folder.StoredFileNames.Take(20));
-            sb.AppendLine($"- {folder.RelativePath} | Stored files: {filesSummary}");
+            sb.AppendLine("- (none)");
+        }
+        else
+        {
+            foreach (var folder in candidateFolders.Take(80))
+            {
+                var filesSummary = folder.StoredFileNames.Count == 0
+                    ? "(empty)"
+                    : string.Join(", ", folder.StoredFileNames.Take(20));
+                sb.AppendLine($"- {folder.RelativePath} | Stored files: {filesSummary}");
+            }
+        }
+
+        if (profile.AllowNewFolderSuggestions &&
+            batchContext is not null &&
+            batchContext.GroupingMode != NewFolderGroupingMode.Individual)
+        {
+            if (batchContext.PendingProposedFolders.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("Pending proposed folders already in queue for this root folder (reuse exact relativePath with isProposedNewFolder=true when related):");
+                foreach (var pending in batchContext.PendingProposedFolders
+                    .OrderByDescending(p => p.IsUserAnchored)
+                    .ThenByDescending(p => p.AssignedFileNames.Count)
+                    .ThenBy(p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+                    .Take(40))
+                {
+                    var anchorNote = pending.IsUserAnchored ? " [User-anchored]" : string.Empty;
+                    var assigned = pending.AssignedFileNames.Count == 0
+                        ? "(none)"
+                        : string.Join(", ", pending.AssignedFileNames.Take(12));
+                    sb.AppendLine($"- {pending.RelativePath}{anchorNote} | Queued files: {assigned}");
+                }
+            }
+
+            if (batchContext.SiblingFiles.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("Other sibling files in this batch/folder (consider shared categories across the group when proposing new folders):");
+                foreach (var sib in batchContext.SiblingFiles.Take(50))
+                {
+                    var label = profile.UseFilenamesInRanking
+                        ? sib.FileName
+                        : $"({sib.Extension} sibling file)";
+                    if (!string.IsNullOrWhiteSpace(sib.UnderstandingSummary))
+                        sb.AppendLine($"- {label} — {Truncate(sib.UnderstandingSummary, 140)}");
+                    else
+                        sb.AppendLine($"- {label}");
+                }
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string BuildCohortConsolidationSystemPrompt(
+        FilingProfile profile,
+        bool aggressiveManualMerge)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("You are Autofiler II's cohort folder architect. Your job is to organize a collection of files from the same root folder as a cohesive whole (and natural partial wholes/clusters) instead of treating each file in isolation.");
+        sb.AppendLine("Return ONLY valid JSON matching the schema below.");
+        sb.AppendLine();
+        sb.AppendLine("### Consolidation Rules");
+        sb.AppendLine("- Review all files in the cohort together, noticing shared attributes, domains, tool families, topics, or purposes.");
+        sb.AppendLine("- Apply any 'most specific matching folder' preferences ONLY to existing folders on disk, NOT to creating fragmented 1-file new folders.");
+
+        if (aggressiveManualMerge)
+        {
+            sb.AppendLine("- EXPLICIT CONSOLIDATION REQUESTED: Merge related, overlapping, or overly specific proposed folders aggressively into a smaller, cleaner set of shared category folders. Eliminate single-file proposed folders whenever a file can meaningfully share a category folder with other files in the cohort.");
+        }
+        else if (profile.NewFolderGroupingMode == NewFolderGroupingMode.Balanced)
+        {
+            sb.AppendLine("- Grouping mode: BALANCED COHORTS. Merge synonymous proposed folders and roll isolated 1-file proposals into shared category folders with related siblings, while allowing a dedicated folder when 2+ files clearly belong to the same specific product, project, or subtopic.");
+        }
+        else
+        {
+            sb.AppendLine("- Grouping mode: CONSOLIDATED GROUPS. Design the minimum number of proposed folders that still provides a clear, meaningful organization for the batch. Merge related tools/topics into shared functional category folders (for example, grouping Git CLI + GitHub Desktop + Sourcetree into 'Version Control', Cursor + Windsurf + Codex into 'Code Editors', or .NET SDK + Windows Desktop Runtime + Python + JDK into 'Runtimes & SDKs' or '.NET').");
+        }
+
+        sb.AppendLine("- If user-anchored new folders are listed, preserve and reuse their exact relativePath for any cohort files that belong in them.");
+        sb.AppendLine("- For existing folders on disk, use ONLY exact relativePath values from 'Existing destination folders on disk' with \"isProposedNewFolder\": false.");
+        sb.AppendLine("- First define \"cohortFolders\": the canonical palette of proposed new folders for this cohort.");
+        sb.AppendLine("- Then output \"assignments\" for EVERY fileIndex in the input:");
+        sb.AppendLine("  1. Rank the shared consolidated cohort folder FIRST (#1) across every file in that cluster (using the exact relativePath from cohortFolders or user-anchored folders).");
+        sb.AppendLine("  2. Include up to 2 additional candidates (#2/#3) when helpful: consistent narrower (e.g., per-app/subtopic) or broader category alternatives, plus any plausible existing disk folder.");
+        sb.AppendLine("  3. Give a concrete reason referencing the shared cluster/sibling files or existing folder evidence.");
+        sb.AppendLine("- Never add automatic document creation dates to proposed folder names.");
+        if (!string.IsNullOrWhiteSpace(profile.CustomInstructions))
+        {
+            sb.AppendLine();
+            sb.AppendLine("### User profile instructions");
+            sb.AppendLine(profile.CustomInstructions);
+        }
+        if (!string.IsNullOrWhiteSpace(profile.RankDestinationsPrompt))
+        {
+            sb.AppendLine();
+            sb.AppendLine("### Profile destination ranking guidance");
+            sb.AppendLine(profile.RankDestinationsPrompt);
+        }
+        sb.AppendLine();
+        sb.AppendLine("JSON Schema:");
+        sb.AppendLine("""
+        {
+          "cohortFolders": [
+            { "relativePath": "Shared Category", "purpose": "What files belong here" }
+          ],
+          "assignments": [
+            {
+              "fileIndex": 1,
+              "fileName": "example.ext",
+              "destinations": [
+                { "relativePath": "Shared Category", "score": 0.89, "reason": "Grouped with related cohort files (...)", "isProposedNewFolder": true },
+                { "relativePath": "Specific Subtopic", "score": 0.72, "reason": "Narrower alternative for ...", "isProposedNewFolder": true }
+              ]
+            }
+          ]
+        }
+        """);
+        return sb.ToString();
+    }
+
+    private static string BuildCohortConsolidationUserPrompt(
+        FilingProfile profile,
+        string rootPath,
+        List<DestinationFolderSnapshot> existingFolders,
+        List<PendingProposedFolderSnapshot> anchoredNewFolders,
+        List<CohortConsolidationItem> items,
+        bool aggressiveManualMerge)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"Root folder: {rootPath}");
+        sb.AppendLine($"Grouping mode: {profile.NewFolderGroupingMode} (explicit manual merge: {aggressiveManualMerge})");
+        sb.AppendLine($"Allow deeper subfolders: {profile.AllowDeeperSubfoldersAsDestinations}");
+        sb.AppendLine();
+
+        sb.AppendLine("Existing destination folders on disk:");
+        if (existingFolders.Count == 0)
+        {
+            sb.AppendLine("- (none)");
+        }
+        else
+        {
+            foreach (var f in existingFolders.Take(60))
+            {
+                var files = f.StoredFileNames.Count == 0 ? "(empty)" : string.Join(", ", f.StoredFileNames.Take(12));
+                sb.AppendLine($"- {f.RelativePath} | Stored files: {files}");
+            }
+        }
+
+        if (anchoredNewFolders.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("User-anchored / established new folders in queue (reuse exact relativePath when applicable):");
+            foreach (var anchor in anchoredNewFolders.Take(30))
+            {
+                var files = anchor.AssignedFileNames.Count == 0 ? "(none)" : string.Join(", ", anchor.AssignedFileNames.Take(10));
+                sb.AppendLine($"- {anchor.RelativePath} | Assigned files: {files}");
+            }
+        }
+
+        sb.AppendLine();
+        sb.AppendLine($"Cohort files to organize together ({items.Count} files):");
+        foreach (var item in items)
+        {
+            var label = profile.UseFilenamesInRanking ? item.OriginalFileName : $"file_{item.FileIndex}{item.Extension}";
+            var currentTop = item.CurrentCandidates.Count == 0
+                ? "(none)"
+                : string.Join("; ", item.CurrentCandidates.Take(3).Select(c =>
+                    $"{c.RelativePath} [{(c.IsProposedNewFolder ? "new" : "existing")} {c.ScorePercent}%]"));
+            var summary = string.IsNullOrWhiteSpace(item.UnderstandingSummary)
+                ? "(no summary)"
+                : Truncate(item.UnderstandingSummary.Replace('\r', ' ').Replace('\n', ' '), 220);
+
+            sb.AppendLine($"{item.FileIndex}. {label} (ext: {item.Extension})");
+            sb.AppendLine($"   Summary: {summary}");
+            sb.AppendLine($"   Current candidates: {currentTop}");
         }
 
         return sb.ToString();
@@ -469,6 +779,7 @@ public sealed class AiProviderClient : IAiProviderClient
         string model,
         string systemPrompt,
         string userPrompt,
+        int maxTokens,
         CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
@@ -478,7 +789,7 @@ public sealed class AiProviderClient : IAiProviderClient
         var payload = new
         {
             model,
-            max_tokens = 1400,
+            max_tokens = Math.Max(1400, maxTokens),
             temperature = 0.2,
             system = systemPrompt,
             messages = new[] { new { role = "user", content = userPrompt } }

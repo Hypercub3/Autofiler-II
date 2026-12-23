@@ -33,7 +33,15 @@ public enum PromptTaskType
 {
     UnderstandFile = 0,
     RankDestinations = 1,
-    SuggestFilenames = 2
+    SuggestFilenames = 2,
+    RankingInstructions = 3
+}
+
+public enum NewFolderGroupingMode
+{
+    Consolidated = 0,
+    Balanced = 1,
+    Individual = 2
 }
 
 public enum QueueItemSource
