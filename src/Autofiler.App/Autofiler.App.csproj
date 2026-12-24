@@ -10,7 +10,7 @@
     <RootNamespace>Autofiler.App</RootNamespace>
     <AssemblyName>AutofilerII</AssemblyName>
     <ApplicationIcon>Assets\autofiler.ico</ApplicationIcon>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <Product>Autofiler II</Product>
     <Description>Windows desktop application that analyzes files, ranks destination folders with evidence, suggests clean filenames, and files on explicit approval.</Description>
   </PropertyGroup>

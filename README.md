@@ -40,7 +40,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 ## Requirements
 
 - Windows 10 or Windows 11 (64-bit)
-- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.2-win-x64-portable/` or `release/AutofilerII-v0.2.2-win-x64/`)
+- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.3-win-x64-portable/` or `release/AutofilerII-v0.2.3-win-x64/`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (only required for building from source)
 
 ## Getting Started
@@ -116,7 +116,7 @@ Full user and technical guides are available in the [`docs/`](docs/README.md) di
 ## Storage & Security
 
 - **Standard Mode (default)**: Stores the SQLite WAL database in `%LocalAppData%\AutofilerII\autofiler.db` and encrypts AI provider API keys at rest using Windows DPAPI (`System.Security.Cryptography.ProtectedData`) scoped to the current Windows user.
-- **Portable Mode**: Activated automatically by placing a `portable.txt` (or `.portable`) file next to `AutofilerII.exe` (included in `AutofilerII-v0.2.2-win-x64-portable.zip`), by an existing `data\autofiler.db`, or via `--portable` / `--data-dir <folder>`. Stores all settings, profiles, Prompt Library templates, monitored folders, queue state, history, and portable API keys in `<AppDir>\data\autofiler.db` (or the chosen `--data-dir`) so the entire app can travel across Windows PCs without re-entering keys. *(Note: in portable mode, anyone with read access to the portable folder can read stored API keys.)*
+- **Portable Mode**: Activated automatically by placing a `portable.txt` (or `.portable`) file next to `AutofilerII.exe` (included in `AutofilerII-v0.2.3-win-x64-portable.zip`), by an existing `data\autofiler.db`, or via `--portable` / `--data-dir <folder>`. Stores all settings, profiles, Prompt Library templates, monitored folders, queue state, history, and portable API keys in `<AppDir>\data\autofiler.db` (or the chosen `--data-dir`) so the entire app can travel across Windows PCs without re-entering keys. *(Note: in portable mode, anyone with read access to the portable folder can read stored API keys.)*
 
 ## Running Tests
 

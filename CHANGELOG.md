@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
 ### Added
 - **Full Custom Profile Overrides Without Creating a Profile (`ProfileOverride` & `ProfileOverrideDialog`)**:
   - Added sparse, inheritance-preserving per-setting profile overrides (`ProfileOverride`) and a reusable `ProfileOverrideDialog` (with an in-dialog **Base profile** selector, all task prompt and threshold sections expanded by default, and automatic monitor work-area sizing so all fields fit comfortably on screen) allowing any rule, file-type filter/custom extension list, exclusion pattern, AI provider/model, evidence toggle, destination rule, new-folder grouping mode, clear-match threshold, ranking instruction, or task prompt (with Prompt Library loading) to be customized without modifying a saved profile or creating a new one; non-overridden settings continue inheriting dynamically from the base profile.
