@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Reusable Release Build Scripts**: Added `scripts/Build-Release.ps1` (supporting auto-detected `<Version>`, `-Version`, `-PortableOnly`, `-SkipTests`, `-SkipLauncher`, and `-OutputDir`) and the double-click wrapper `scripts/Rebuild Portable Release.bat` to rebuild the portable and standard self-contained releases, root launcher, and `release/SHA256SUMS.txt` on demand.
+
 ## [0.2.2] - 2026-12-23
 
 ### Added

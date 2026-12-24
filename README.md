@@ -58,8 +58,9 @@ dotnet build AutofilerII.sln -c Release
 # Run the desktop application
 dotnet run --project src/Autofiler.App/Autofiler.App.csproj
 
-# Publish a self-contained Windows x64 release (no .NET runtime required)
-dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.2-win-x64
+# Publish self-contained Portable & Standard Windows x64 releases + SHA256SUMS.txt
+.\scripts\Build-Release.ps1
+# (Or double-click "scripts\Rebuild Portable Release.bat"; supports -PortableOnly, -SkipTests, -SkipLauncher, -Version)
 ```
 
 ### Command-Line Options
@@ -81,6 +82,9 @@ Autofiler II/
 ├── CHANGELOG.md                 # Version and change history
 ├── AGENTS.md                    # Workspace automation rules for keeping docs updated
 ├── SYNC.md                      # Portable repository sync and release workflow
+├── scripts/
+│   ├── Build-Release.ps1        # PowerShell script to test, publish, zip & checksum releases
+│   └── Rebuild Portable Release.bat # Double-click wrapper for Build-Release.ps1
 ├── docs/
 │   ├── README.md                # Documentation hub & quick task index
 │   ├── GETTING_STARTED.md       # Installation, CLI flags, AI setup & first cleanup walkthrough

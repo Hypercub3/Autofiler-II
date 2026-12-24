@@ -18,6 +18,9 @@ Autofiler II/
 ├── CHANGELOG.md                           # Keep a Changelog release history
 ├── AGENTS.md                              # Repository documentation maintenance rules
 ├── SYNC.md                                # Repository release & sync workflow
+├── scripts/
+│   ├── Build-Release.ps1                  # Automated test, launcher, Portable/Standard publish & checksum script
+│   └── Rebuild Portable Release.bat       # Double-click wrapper for scripts/Build-Release.ps1
 ├── docs/                                  # User & technical documentation suite
 │   ├── README.md
 │   ├── GETTING_STARTED.md
@@ -208,6 +211,19 @@ All tests use isolated temporary directories and temporary SQLite database paths
 - **`ModelLoadingAndFilteringTests`**: Tests OpenAI, Gemini (multi-page `nextPageToken`), Anthropic (multi-page `after_id`), and OpenRouter model listing, caching, fallback defaults, and multi-term `ModelFilter` search.
 
 ### Publishing Self-Contained Standard & Portable Releases (`win-x64`)
+
+Run the automated release script from the repository root (or double-click **`scripts\Rebuild Portable Release.bat`**):
+
+```powershell
+# Build & test, rebuild Autofiler II.exe, publish Portable & Standard ZIPs, and update release/SHA256SUMS.txt
+.\scripts\Build-Release.ps1
+
+# Optional flags:
+.\scripts\Build-Release.ps1 -PortableOnly -SkipTests
+.\scripts\Build-Release.ps1 -Version v0.2.3
+```
+
+Equivalent manual PowerShell commands:
 ```powershell
 # 1. Publish self-contained Windows x64 binaries without PDB symbols
 dotnet publish src/Autofiler.App/Autofiler.App.csproj `
