@@ -2124,6 +2124,162 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.False(QueueOrchestrator.CanApplyTopSuggestedFilename(existingOnlyUncertain));
     }
 
+    [Fact]
+    public void StoragePathResolver_DetectsStandardAndPortableModes_WithCorrectPriority()
+    {
+        var baseDir = Path.Combine(_tempRoot, "PortableResolveApp");
+        var localAppData = Path.Combine(_tempRoot, "FakeLocalAppData");
+        Directory.CreateDirectory(baseDir);
+        Directory.CreateDirectory(localAppData);
+
+        // 1. Default -> Standard (%LocalAppData%\AutofilerII\autofiler.db)
+        var std = StoragePathResolver.Resolve(Array.Empty<string>(), baseDir, localAppData);
+        Assert.False(std.IsPortable);
+        Assert.Equal(Path.Combine(localAppData, "AutofilerII", "autofiler.db"), std.DatabasePath);
+        Assert.Equal(StoragePathResolver.DefaultMutexName, std.MutexName);
+        Assert.Equal(StoragePathResolver.DefaultPipeName, std.PipeName);
+        Assert.Null(std.CliOverrideArguments);
+
+        // 2. --portable CLI flag -> Portable in <baseDir>\data\autofiler.db with scoped mutex/pipe
+        var cliPortable = StoragePathResolver.Resolve(new[] { "--portable" }, baseDir, localAppData);
+        Assert.True(cliPortable.IsPortable);
+        Assert.Equal(Path.Combine(baseDir, "data", "autofiler.db"), cliPortable.DatabasePath);
+        Assert.NotEqual(StoragePathResolver.DefaultMutexName, cliPortable.MutexName);
+        Assert.NotEqual(StoragePathResolver.DefaultPipeName, cliPortable.PipeName);
+        Assert.Equal("--portable", cliPortable.CliOverrideArguments);
+
+        // 3. Existing data\autofiler.db -> Auto-detects portable mode even without marker or flag
+        Directory.CreateDirectory(Path.Combine(baseDir, "data"));
+        File.WriteAllText(Path.Combine(baseDir, "data", "autofiler.db"), string.Empty);
+        var existingDb = StoragePathResolver.Resolve(Array.Empty<string>(), baseDir, localAppData);
+        Assert.True(existingDb.IsPortable);
+        Assert.Equal(Path.Combine(baseDir, "data", "autofiler.db"), existingDb.DatabasePath);
+        Assert.Equal(cliPortable.MutexName, existingDb.MutexName);
+        Assert.Null(existingDb.CliOverrideArguments);
+
+        // 4. Marker file (portable.txt) takes precedence over existing DB reason
+        File.WriteAllText(Path.Combine(baseDir, "portable.txt"), "Portable mode enabled");
+        var marker = StoragePathResolver.Resolve(Array.Empty<string>(), baseDir, localAppData);
+        Assert.True(marker.IsPortable);
+        Assert.Contains("portable.txt", marker.ModeReason);
+        Assert.Null(marker.CliOverrideArguments);
+
+        // 5. Explicit --data-dir overrides marker and scopes mutex/pipe to the custom folder
+        var customDir = Path.Combine(_tempRoot, "CustomPortableData");
+        var custom = StoragePathResolver.Resolve(new[] { "--data-dir", customDir }, baseDir, localAppData);
+        Assert.True(custom.IsPortable);
+        Assert.Equal(Path.Combine(customDir, "autofiler.db"), custom.DatabasePath);
+        Assert.NotEqual(marker.MutexName, custom.MutexName);
+        Assert.Equal($"--data-dir \"{customDir}\"", custom.CliOverrideArguments);
+
+        // 6. --data-dir= syntax also works
+        var customEq = StoragePathResolver.Resolve(new[] { $"--data-dir={customDir}" }, baseDir, localAppData);
+        Assert.True(customEq.IsPortable);
+        Assert.Equal(custom.DatabasePath, customEq.DatabasePath);
+        Assert.Equal(custom.MutexName, customEq.MutexName);
+    }
+
+    [Fact]
+    public void StoragePathResolver_ParseOrganizeArgs_IgnoresPortableAndDataDirFlags()
+    {
+        var dir = Path.Combine(_tempRoot, "ArgParseTest");
+        Directory.CreateDirectory(dir);
+        var file1 = Path.Combine(dir, "doc1.pdf");
+        var file2 = Path.Combine(dir, "doc2.pdf");
+        File.WriteAllText(file1, "a");
+        File.WriteAllText(file2, "b");
+
+        var args = new[]
+        {
+            "--portable",
+            "--data-dir",
+            dir,
+            "--minimized",
+            "--organize",
+            file1,
+            file2
+        };
+
+        var parsed = StoragePathResolver.ParseOrganizeArgs(args);
+        Assert.Equal(2, parsed.Count);
+        Assert.Equal(file1, parsed[0]);
+        Assert.Equal(file2, parsed[1]);
+    }
+
+    [Fact]
+    public void CredentialStore_PortableMode_StoresPortableKeys_AndReadsLegacyDpapi()
+    {
+        var dbPath = Path.Combine(_tempRoot, "portable_creds.db");
+
+        static string? ReadRawCredential(string path, AiProviderType provider)
+        {
+            using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path}");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT EncryptedKey FROM Credentials WHERE Provider = $p";
+            cmd.Parameters.AddWithValue("$p", provider.ToString());
+            return cmd.ExecuteScalar() as string;
+        }
+
+        // First write a DPAPI key in standard mode to verify backward-compatible reading
+        using (var standardDb = new AutofilerDatabase(dbPath, isPortableMode: false))
+        {
+            var standardCreds = new CredentialStore(standardDb);
+            standardCreds.SetApiKey(AiProviderType.OpenAI, "sk-legacy-dpapi-key");
+            var rawDpapi = ReadRawCredential(dbPath, AiProviderType.OpenAI);
+            Assert.NotNull(rawDpapi);
+            Assert.DoesNotContain(CredentialStore.PortableKeyPrefix, rawDpapi);
+        }
+
+        // Reopen in portable mode: legacy DPAPI key still reads on same machine, and new saves use portable format
+        using (var portableDb = new AutofilerDatabase(dbPath, isPortableMode: true))
+        {
+            var portableCreds = new CredentialStore(portableDb);
+            Assert.True(portableCreds.IsPortableMode);
+            Assert.Equal("sk-legacy-dpapi-key", portableCreds.GetApiKey(AiProviderType.OpenAI));
+
+            var testKeys = new Dictionary<AiProviderType, string>
+            {
+                [AiProviderType.OpenAI] = "sk-portable-openai-1234",
+                [AiProviderType.Google] = "AIza-portable-google-5678",
+                [AiProviderType.Anthropic] = "sk-ant-portable-9012",
+                [AiProviderType.OpenRouter] = "sk-or-portable-3456"
+            };
+
+            foreach (var (provider, key) in testKeys)
+            {
+                portableCreds.SetApiKey(provider, key);
+                var rawStored = ReadRawCredential(dbPath, provider);
+                Assert.NotNull(rawStored);
+                Assert.StartsWith(CredentialStore.PortableKeyPrefix, rawStored);
+                Assert.True(portableCreds.HasApiKey(provider));
+                Assert.Equal(key, portableCreds.GetApiKey(provider));
+            }
+
+            portableCreds.SetApiKey(AiProviderType.Anthropic, null);
+            Assert.False(portableCreds.HasApiKey(AiProviderType.Anthropic));
+            Assert.Null(portableCreds.GetApiKey(AiProviderType.Anthropic));
+        }
+    }
+
+    [Fact]
+    public void StartupAndExplorerServices_IncludeExtraArguments_WhenProvided()
+    {
+        Assert.Equal(
+            "\"C:\\Apps\\AutofilerII.exe\" --minimized",
+            StartupRegistrationService.BuildStartupCommand(@"C:\Apps\AutofilerII.exe"));
+        Assert.Equal(
+            "\"C:\\Apps\\AutofilerII.exe\" --portable --minimized",
+            StartupRegistrationService.BuildStartupCommand(@"C:\Apps\AutofilerII.exe", "--portable"));
+
+        Assert.Equal(
+            "\"C:\\Apps\\AutofilerII.exe\" --organize \"%1\"",
+            ExplorerContextMenuService.BuildOrganizeCommand(@"C:\Apps\AutofilerII.exe"));
+        Assert.Equal(
+            "\"C:\\Apps\\AutofilerII.exe\" --data-dir \"D:\\Data\" --organize \"%1\"",
+            ExplorerContextMenuService.BuildOrganizeCommand(@"C:\Apps\AutofilerII.exe", "--data-dir \"D:\\Data\""));
+    }
+
     private sealed class CohortAwareMockAiClient : IAiProviderClient
     {
         public Dictionary<string, AiAnalysisResponse> PerFileResponses { get; } = new(StringComparer.OrdinalIgnoreCase);

@@ -27,6 +27,7 @@ public partial class MainWindow : Window
 {
     private readonly QueueOrchestrator _orchestrator;
     private readonly Action _requestExit;
+    private readonly StorageLocationInfo? _storageLocation;
     private readonly ExplorerContextMenuService _explorerService = new();
     private readonly StartupRegistrationService _startupService = new();
     private bool _pendingRestoreMaximized;
@@ -47,11 +48,15 @@ public partial class MainWindow : Window
     private bool _deferredRefreshOnMenuClose;
     private bool _isConsolidatingFolders;
 
-    public MainWindow(QueueOrchestrator orchestrator, Action requestExit)
+    public MainWindow(QueueOrchestrator orchestrator, Action requestExit, StorageLocationInfo? storageLocation = null)
     {
         InitializeComponent();
         _orchestrator = orchestrator;
         _requestExit = requestExit;
+        _storageLocation = storageLocation;
+
+        if (_orchestrator.Database.IsPortableMode)
+            Title = "Autofiler II (Portable)";
 
         RestoreWindowLayout();
 
@@ -3111,6 +3116,20 @@ public partial class MainWindow : Window
             ? (WpfBrush)FindResource("SuccessBrush")
             : (WpfBrush)FindResource("TextSecondaryBrush");
 
+        bool isPortable = _orchestrator.Database.IsPortableMode;
+        ApiCredentialsDescriptionText.Text = isPortable
+            ? "Portable mode: API keys are stored portably inside the local database alongside the app so they travel across PCs without re-entering (anyone with read access to the portable folder can read stored keys). If no key is set for the active profile's provider, Autofiler II uses its built-in local evidence engine."
+            : "Keys are encrypted with Windows DPAPI for your user account. If no key is set for the active profile's provider, Autofiler II uses its built-in local evidence engine.";
+
+        StorageModeValueText.Text = isPortable ? "Portable" : "Standard (per-user AppData)";
+        StorageModeValueText.Foreground = isPortable
+            ? (WpfBrush)FindResource("SuccessBrush")
+            : (WpfBrush)FindResource("TextSecondaryBrush");
+        StorageModeDetailText.Text = isPortable
+            ? $"Activated via {_orchestrator.Database.StorageModeReason}. All settings, profiles, prompt library entries, monitored folders, history, and portable API keys are stored in the database below."
+            : $"Activated via {_orchestrator.Database.StorageModeReason}. Settings, profiles, history, and DPAPI-encrypted API keys are stored in your local Windows user profile.";
+        StorageDatabasePathBox.Text = _orchestrator.Database.DatabasePath;
+
         _suppressEvents = false;
     }
 
@@ -3148,7 +3167,9 @@ public partial class MainWindow : Window
             UpdateProfileKeyStatus(provider);
             _ = LoadModelsForProviderAsync(provider, forceRefresh: true, reportToStatusBar: false);
         }
-        SetStatus($"Saved encrypted API key for {provider}.");
+        SetStatus(_orchestrator.Database.IsPortableMode
+            ? $"Saved portable API key for {provider}."
+            : $"Saved encrypted API key for {provider}.");
     }
 
     private void ClearApiKeyBtn_Click(object sender, RoutedEventArgs e)
@@ -3227,7 +3248,7 @@ public partial class MainWindow : Window
     private void RegisterExplorerBtn_Click(object sender, RoutedEventArgs e)
     {
         var exePath = Environment.ProcessPath ?? string.Empty;
-        var (ok, msg) = _explorerService.Register(exePath);
+        var (ok, msg) = _explorerService.Register(exePath, _storageLocation?.CliOverrideArguments);
         RefreshSettingsTab();
         SetStatus(msg);
         if (!ok)
@@ -3255,7 +3276,7 @@ public partial class MainWindow : Window
         bool enable = StartWithWindowsCheck.IsChecked == true;
         var exePath = Environment.ProcessPath ?? string.Empty;
         var (ok, msg) = enable
-            ? _startupService.Register(exePath)
+            ? _startupService.Register(exePath, _storageLocation?.CliOverrideArguments)
             : _startupService.Unregister();
 
         if (ok)
@@ -3295,6 +3316,29 @@ public partial class MainWindow : Window
         SetStatus(settings.ShowAutoFileNotifications
             ? "Enabled tray notifications when monitored folders auto-file arrivals."
             : "Disabled auto-file tray notifications.");
+    }
+
+    private void OpenDataFolderBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dataDir = Path.GetDirectoryName(_orchestrator.Database.DatabasePath);
+        if (string.IsNullOrWhiteSpace(dataDir) || !Directory.Exists(dataDir))
+        {
+            SetStatus("Data folder does not exist on disk.");
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = dataDir,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Could not open data folder: {ex.Message}");
+        }
     }
 
     private void SetStatus(string text)

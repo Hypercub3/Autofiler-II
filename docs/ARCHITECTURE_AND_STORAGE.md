@@ -54,7 +54,8 @@ Autofiler II/
 │   │   │   └── StartupRegistrationService.cs # HKCU Windows Run key registration (--minimized)
 │   │   └── Storage/
 │   │       ├── AutofilerDatabase.cs       # Thread-safe SQLite WAL persistence & default seeding
-│   │       └── CredentialStore.cs         # Windows DPAPI CurrentUser API key encryption
+│   │       ├── CredentialStore.cs         # Windows DPAPI (standard) & portable-v1 (portable mode) API key storage
+│   │       └── StoragePathResolver.cs     # Standard vs Portable storage detection, CLI parsing & scoped IPC naming
 │   └── Autofiler.App/                     # WPF desktop UI + WinForms NotifyIcon system tray integration
 │       ├── Assets/                        # Multi-resolution autofiler.ico & autofiler.png
 │       ├── Dialogs/                       # FolderSetup, BatchRename, MoveDestination, UndoPreview, BatchUndoPreview, TextInput
@@ -97,9 +98,9 @@ flowchart TD
         SELF["SelfMoveTracker (15s TTL)"]
     end
 
-    subgraph Persistence["Local Persistence (%LocalAppData%\\AutofilerII)"]
+    subgraph Persistence["Local Persistence (%LocalAppData%\\AutofilerII or <AppDir>\\data)"]
         DB[("SQLite WAL (autofiler.db)")]
-        DPAPI["CredentialStore (Windows DPAPI)"]
+        DPAPI["CredentialStore (DPAPI / Portable)"]
     end
 
     EXP --> IPC --> ORCH
@@ -126,8 +127,9 @@ flowchart TD
 ## 3. Concurrency, Streaming Analysis & Single-Instance IPC
 
 ### Single-Instance Mutex & Named-Pipe Batching
-- On startup, `App.OnStartup` acquires the session-local mutex `Local\AutofilerII_SingleInstance_v1`.
-- When a secondary process starts (for example, Windows File Explorer invoking `AutofilerII.exe --organize "%1"` across multiple selected files), it detects the existing mutex, sends its paths over the named pipe `AutofilerII_IPC_v1`, and exits immediately with code `0`.
+- On startup, `StoragePathResolver.Resolve` determines whether the app runs in **Standard Mode** (`%LocalAppData%\AutofilerII\autofiler.db`) or **Portable Mode** (`<AppDir>\data\autofiler.db` or `--data-dir <folder>`).
+- In **Standard Mode**, `App.OnStartup` acquires `Local\AutofilerII_SingleInstance_v1` and listens on `AutofilerII_IPC_v1`. In **Portable Mode**, the mutex and pipe names are suffixed with a 12-character SHA-256 hash of the normalized database path (`Local\AutofilerII_SingleInstance_v1_<hash>` / `AutofilerII_IPC_v1_<hash>`) so a portable copy can run alongside a standard installation (or another portable copy) without colliding.
+- When a secondary process starts for the same instance (for example, Windows File Explorer invoking `AutofilerII.exe --organize "%1"` across multiple selected files), it detects the existing mutex, sends its paths over the matching named pipe, and exits immediately with code `0`.
 - `SingleInstanceIpcService` buffers incoming pipe messages behind a **250 ms sliding debounce timer** so multi-file Explorer selections arrive at `QueueOrchestrator.QueueExplicitFilesAsync` as a single cohesive cohort batch (enabling sibling context and post-batch folder consolidation!).
 
 ### Non-Blocking Staging & Coalesced UI Refresh
@@ -148,7 +150,14 @@ flowchart TD
 
 ## 4. Local Storage, Security & Registry Footprint
 
-### SQLite Database (`%LocalAppData%\AutofilerII\autofiler.db`)
+### SQLite Database (`%LocalAppData%\AutofilerII\autofiler.db` or `<AppDir>\data\autofiler.db`)
+`StoragePathResolver` activates **Portable Mode** in priority order:
+1. `--data-dir <folder>` / `--data-dir=<folder>` CLI argument
+2. `--portable` CLI argument
+3. `portable.txt` or `.portable` marker file next to `AutofilerII.exe`
+4. Pre-existing `<AppDir>\data\autofiler.db`
+5. Otherwise defaults to **Standard Mode** at `%LocalAppData%\AutofilerII\autofiler.db`.
+
 `AutofilerDatabase` stores all application state in a single local SQLite database configured with `PRAGMA journal_mode = WAL` (Write-Ahead Logging) and `SqliteCacheMode.Shared`, serialized cleanly behind an internal lock (`_gate`) using camelCase `System.Text.Json` payloads.
 
 | Table | Primary Key | Columns | Purpose |
@@ -158,12 +167,12 @@ flowchart TD
 | **`MonitoredFolders`** | `Id` (`TEXT`) | `Id`, `RootPath` (`UNIQUE`), `Json`, `UpdatedAt` | Persistent `MonitoredFolder` configurations (profile link, monitoring depth, paused state, auto-file settings, `LastScanAt`). |
 | **`QueueItems`** | `Id` (`TEXT`) | `Id`, `CurrentFullPath`, `Status`, `Json`, `QueuedAt` | Active `QueueItem` plans, evidence summaries, and ranked destination/filename candidates. |
 | **`HistoryEntries`** | `Id` (`TEXT`) | `Id`, `OriginalFullPath`, `CurrentFullPath`, `Json`, `CreatedAt`, `UpdatedAt` | Full `HistoryEntry` audit records, batch IDs, candidate snapshots, and `MoveChain` history. |
-| **`Credentials`** | `Provider` (`TEXT`) | `Provider`, `EncryptedKey`, `UpdatedAt` | Base64-encoded DPAPI ciphertext blobs per `AiProviderType`. |
+| **`Credentials`** | `Provider` (`TEXT`) | `Provider`, `EncryptedKey`, `UpdatedAt` | Base64-encoded DPAPI ciphertext blobs (standard mode) or `portable-v1:` Base64 payloads (portable mode) per `AiProviderType`. |
 | **`Settings`** | `Key` (`TEXT`) | `Key`, `Value` | `AppSettings` JSON (`ActiveProfileId`, tray/startup/notification flags, window geometry/splitters) plus one-time migration flags (`SeededRankingInstructionsDefault`, `SeededCohortRankPrompt`). |
 
 ### API Key Security (`CredentialStore`)
-- API keys are encrypted via `System.Security.Cryptography.ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser)` before writing to the `Credentials` table.
-- Only the same Windows user account on the same Windows machine can decrypt stored keys; copying `autofiler.db` to another machine or account renders stored credentials unreadable (`GetApiKey` safely returns `null`).
+- **Standard Mode**: API keys are encrypted via `System.Security.Cryptography.ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser)` before writing to the `Credentials` table. Only the same Windows user account on the same Windows machine can decrypt stored keys; copying a standard `autofiler.db` to another machine or account renders DPAPI credentials unreadable (`GetApiKey` safely returns `null`).
+- **Portable Mode**: API keys are stored with a `portable-v1:` prefix inside the `Credentials` table of `<AppDir>\data\autofiler.db` so they travel across Windows PCs without re-entering (and legacy DPAPI entries remain readable on the originating Windows account). Anyone with read access to the portable folder can read stored keys.
 
 ### Windows Registry Footprint (Optional Per-User Integrations)
 Autofiler II never touches `HKEY_LOCAL_MACHINE` and writes registry entries **only** when explicitly toggled in the **Settings** tab:
@@ -198,7 +207,7 @@ All tests use isolated temporary directories and temporary SQLite database paths
 - **`CoreEdgeCaseTests`**: Covers copy-lock stability (`WaitForFileReadyAsync`), destination overwrite refusal, self-move suppression (`SelfMoveTracker`), missing-file cleanup, external monitored file deletion/rename tracking, opt-in auto-filing safety guards and undo, live streaming analysis cancellation/race safety, startup incomplete-item recovery, and cohort-aware folder consolidation (canonical snapping, streaming sibling reuse, AI/local post-batch consolidation, and manual partial-whole consolidation).
 - **`ModelLoadingAndFilteringTests`**: Tests OpenAI, Gemini (multi-page `nextPageToken`), Anthropic (multi-page `after_id`), and OpenRouter model listing, caching, fallback defaults, and multi-term `ModelFilter` search.
 
-### Publishing a Self-Contained Portable Release (`win-x64`)
+### Publishing Self-Contained Standard & Portable Releases (`win-x64`)
 ```powershell
 # 1. Publish self-contained Windows x64 binaries without PDB symbols
 dotnet publish src/Autofiler.App/Autofiler.App.csproj `
@@ -207,13 +216,27 @@ dotnet publish src/Autofiler.App/Autofiler.App.csproj `
   --self-contained true `
   -p:DebugType=none `
   -p:DebugSymbols=false `
-  -o release/AutofilerII-v0.2.1-win-x64
+  -o release/AutofilerII-v0.2.2-win-x64
 
-# 2. Create portable ZIP archive
-Compress-Archive -Path "release/AutofilerII-v0.2.1-win-x64/*" `
-  -DestinationPath "release/AutofilerII-v0.2.1-win-x64.zip" -Force
+# 2. Stage Portable package (same binaries + portable.txt marker)
+Copy-Item -Path "release/AutofilerII-v0.2.2-win-x64" `
+  -Destination "release/AutofilerII-v0.2.2-win-x64-portable" -Recurse -Force
+Set-Content -Path "release/AutofilerII-v0.2.2-win-x64-portable/portable.txt" -Encoding utf8 -Value @"
+Autofiler II Portable Mode
+When this file exists next to AutofilerII.exe, all settings, profiles, Prompt Library entries,
+monitored folders, queue state, history, and portable AI provider API keys are stored locally
+in .\data\autofiler.db alongside the application.
+"@
 
-# 3. Generate SHA-256 checksum
-$hash = (Get-FileHash "release/AutofilerII-v0.2.1-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  AutofilerII-v0.2.1-win-x64.zip" | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
+# 3. Create ZIP archives
+Compress-Archive -Path "release/AutofilerII-v0.2.2-win-x64-portable/*" `
+  -DestinationPath "release/AutofilerII-v0.2.2-win-x64-portable.zip" -Force
+Compress-Archive -Path "release/AutofilerII-v0.2.2-win-x64/*" `
+  -DestinationPath "release/AutofilerII-v0.2.2-win-x64.zip" -Force
+
+# 4. Generate SHA-256 checksums
+@(
+  "$((Get-FileHash 'release/AutofilerII-v0.2.2-win-x64-portable.zip' -Algorithm SHA256).Hash.ToLowerInvariant())  AutofilerII-v0.2.2-win-x64-portable.zip"
+  "$((Get-FileHash 'release/AutofilerII-v0.2.2-win-x64.zip' -Algorithm SHA256).Hash.ToLowerInvariant())  AutofilerII-v0.2.2-win-x64.zip"
+) | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
 ```

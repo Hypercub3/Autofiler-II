@@ -16,8 +16,10 @@ public sealed class StartupRegistrationService
         _valueName = valueName;
     }
 
-    public static string BuildStartupCommand(string executablePath) =>
-        $"\"{executablePath}\" --minimized";
+    public static string BuildStartupCommand(string executablePath, string? extraArguments = null) =>
+        string.IsNullOrWhiteSpace(extraArguments)
+            ? $"\"{executablePath}\" --minimized"
+            : $"\"{executablePath}\" {extraArguments.Trim()} --minimized";
 
     public bool IsRegistered()
     {
@@ -32,7 +34,7 @@ public sealed class StartupRegistrationService
         }
     }
 
-    public (bool Success, string Message) Register(string executablePath)
+    public (bool Success, string Message) Register(string executablePath, string? extraArguments = null)
     {
         try
         {
@@ -40,7 +42,7 @@ public sealed class StartupRegistrationService
                 return (false, "Executable path is empty.");
 
             using var key = Registry.CurrentUser.CreateSubKey(_runKeyPath);
-            key.SetValue(_valueName, BuildStartupCommand(executablePath));
+            key.SetValue(_valueName, BuildStartupCommand(executablePath, extraArguments));
             return (true, "Autofiler II will start automatically minimized to the system tray.");
         }
         catch (Exception ex)

@@ -853,7 +853,8 @@
                         <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="AI Provider Credentials" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
-                                <TextBlock Text="Keys are encrypted with Windows DPAPI for your user account. If no key is set for the active profile's provider, Autofiler II uses its built-in local evidence engine."
+                                <TextBlock x:Name="ApiCredentialsDescriptionText"
+                                           Text="Keys are encrypted with Windows DPAPI for your user account. If no key is set for the active profile's provider, Autofiler II uses its built-in local evidence engine."
                                            Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
 
                                 <Grid>
@@ -937,7 +938,7 @@
                         </Border>
 
                         <!-- System Tray, Startup & Notifications -->
-                        <Border Style="{StaticResource CardBorderStyle}">
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="System Tray, Startup &amp; Notifications" FontSize="15" FontWeight="Bold" Margin="0,0,0,8" />
                                 <CheckBox x:Name="MinimizeToTrayCheck"
@@ -955,6 +956,28 @@
                                 <CheckBox x:Name="ShowAutoFileNotificationsCheck"
                                           Content="Show Windows tray notifications when monitored folders auto-file arriving files"
                                           Checked="ShowAutoFileNotificationsCheck_Changed" Unchecked="ShowAutoFileNotificationsCheck_Changed" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Storage & Portable Mode -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <TextBlock Text="Storage &amp; Portable Mode" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <TextBlock Text="Active mode: " FontWeight="SemiBold" />
+                                    <TextBlock x:Name="StorageModeValueText" FontWeight="SemiBold" />
+                                </StackPanel>
+                                <TextBlock x:Name="StorageModeDetailText"
+                                           Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <DockPanel Margin="0,0,0,8">
+                                    <Button DockPanel.Dock="Right" Content="Open Data Folder"
+                                            Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0"
+                                            Click="OpenDataFolderBtn_Click" />
+                                    <TextBox x:Name="StorageDatabasePathBox" IsReadOnly="True" Padding="6,4"
+                                             VerticalContentAlignment="Center" Background="#F9FAFB" />
+                                </DockPanel>
+                                <TextBlock Text="Tip: Place a portable.txt file next to AutofilerII.exe (or launch with --portable or --data-dir &lt;folder&gt;) to carry all settings, profiles, history, and API keys alongside the application."
+                                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

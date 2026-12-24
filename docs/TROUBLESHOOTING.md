@@ -98,12 +98,13 @@ By default, closing the main window minimizes Autofiler II to the Windows system
 - To quit completely: Right-click the **Autofiler II** tray icon and click **Exit Autofiler II**.
 - To make the window's `X` button exit instead of minimizing to tray: Uncheck **Keep Autofiler II running quietly in the Windows system tray when the main window is closed** in the **Settings** tab.
 
-### How do I back up or reset Autofiler II's database and settings?
-All profiles, prompts, monitored folder configs, queue items, history records, encrypted credentials, and UI settings live in:
-```text
-%LocalAppData%\AutofilerII\autofiler.db
-```
+### How do I back up, move, or reset Autofiler II's database and settings?
+All profiles, prompts, monitored folder configs, queue items, history records, credentials, and UI settings live in a single SQLite database (you can also view and open its exact folder from **Settings → Storage & Portable Mode**):
+- **Standard Mode**: `%LocalAppData%\AutofilerII\autofiler.db`
+- **Portable Mode**: `<AppDir>\data\autofiler.db` *(or `<custom-dir>\autofiler.db` when launched with `--data-dir`)*
+
 *(alongside temporary SQLite WAL files `autofiler.db-wal` and `autofiler.db-shm` while running).*
 
-1. **To back up**: Exit Autofiler II completely from the system tray (**Exit Autofiler II**), then copy `%LocalAppData%\AutofilerII\autofiler.db` to your backup location. *(Note: DPAPI-encrypted API keys inside `Credentials` are bound to your Windows user account.)*
-2. **To factory-reset**: Exit Autofiler II completely, optionally click **Unregister** under File Explorer Integration and uncheck **Start with Windows** first, and delete `%LocalAppData%\AutofilerII\autofiler.db` (plus any `-wal`/`-shm` files). Launching Autofiler II again will create a fresh database with the default profiles and Prompt Library templates.
+1. **To back up or move a portable copy**: Exit Autofiler II completely from the system tray (**Exit Autofiler II**), then copy the portable folder (or `data\autofiler.db` alone). In **Portable Mode**, settings, profiles, history, and portable API keys travel across PCs automatically. *(In **Standard Mode**, DPAPI-encrypted API keys inside `Credentials` are bound to your Windows user account and must be re-entered on another PC.)*
+2. **To convert an existing standard setup to Portable Mode**: Exit Autofiler II, create a `portable.txt` file and `data\` folder next to `AutofilerII.exe`, copy `%LocalAppData%\AutofilerII\autofiler.db` into `data\autofiler.db`, launch `AutofilerII.exe`, and re-save your API keys once in **Settings** so they are stored in portable format before moving to another PC.
+3. **To factory-reset**: Exit Autofiler II completely, optionally click **Unregister** under File Explorer Integration and uncheck **Start with Windows** first, and delete `autofiler.db` (plus any `-wal`/`-shm` files). Launching Autofiler II again will create a fresh database with the default profiles and Prompt Library templates.

@@ -10,15 +10,16 @@ This guide walks you through installing or building **Autofiler II**, optionally
 - **Runtime**:
   - **Self-contained release package** (`AutofilerII-vX.Y.Z-win-x64`): **No separate .NET runtime installation required.**
   - **Building from source**: [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (`net8.0-windows` with WPF and Windows Forms desktop workloads).
-- **Administrator Privileges**: **Not required.** All data is stored under `%LocalAppData%\AutofilerII`, API keys use per-user Windows DPAPI encryption, and optional File Explorer / Windows Startup integrations write exclusively to `HKEY_CURRENT_USER` (`HKCU`).
+- **Administrator Privileges**: **Not required.** In standard mode, all data is stored under `%LocalAppData%\AutofilerII` with per-user Windows DPAPI key encryption. In **Portable Mode**, all data and portable API keys live right alongside `AutofilerII.exe` in `data\autofiler.db`. Optional File Explorer / Windows Startup integrations write exclusively to `HKEY_CURRENT_USER` (`HKCU`).
 
 ---
 
 ## 2. Launching the Application
 
-### Option A — Portable Self-Contained Release
-1. Extract the release archive (for example, `AutofilerII-v0.2.1-win-x64.zip`) to any folder on your PC.
-2. Run `AutofilerII.exe`.
+### Option A — Portable Self-Contained Release (Recommended for USB / Synced Folders)
+1. Extract `AutofilerII-v0.2.2-win-x64-portable.zip` to any folder, USB drive, or synced cloud folder.
+2. Run `AutofilerII.exe`. Because `portable.txt` is included alongside the executable, Autofiler II automatically starts in **Portable Mode** (`Autofiler II (Portable)`) and stores its database—settings, profiles, Prompt Library, monitored folders, history, and portable API keys—in `data\autofiler.db` inside that folder.
+   - *(Prefer standard per-user `%LocalAppData%` storage with Windows DPAPI key encryption? Extract `AutofilerII-v0.2.2-win-x64.zip` instead, or delete `portable.txt` before first launch.)*
 
 ### Option B — Repository Quick Launcher
 From the repository root:
@@ -43,6 +44,8 @@ dotnet run --project src/Autofiler.App/Autofiler.App.csproj -c Release
 | *(no arguments)* | Opens the main Autofiler II window (or activates and restores the existing window if already running in the system tray). |
 | `--minimized` | Starts Autofiler II quietly in the Windows system tray without opening the main window. Used automatically by **Start with Windows**. |
 | `--organize <file1> [file2 ...]` | Queues one or more explicit file paths for immediate analysis and activates the **Filing Queue** tab. Works even if the file resides inside a paused monitored folder. |
+| `--portable` | Runs in **Portable Mode**, storing `autofiler.db` (including portable API keys) in `<AppDir>\data\autofiler.db` alongside the executable, with an isolated single-instance mutex/pipe. |
+| `--data-dir <folder>` | Runs in **Portable Mode** using a custom folder for `autofiler.db` (supports `--data-dir <path>` or `--data-dir=<path>`). |
 
 > **Tip**: Any existing file path passed directly as a positional argument (e.g., dragging files onto `AutofilerII.exe`) is also queued automatically.
 
@@ -54,7 +57,7 @@ Autofiler II works immediately with **zero configuration** using its built-in of
 
 1. Open the **Settings** tab.
 2. Under **AI Provider Credentials**, paste an API key into **OpenAI**, **Google** (Gemini), **Anthropic**, or **OpenRouter** and click **Save**.
-   - Keys are encrypted locally with Windows DPAPI (`DataProtectionScope.CurrentUser`) and show `Configured` once saved.
+   - In standard mode, keys are encrypted locally with Windows DPAPI (`DataProtectionScope.CurrentUser`). In **Portable Mode**, keys are stored portably inside `data\autofiler.db` so they travel across PCs without re-entering *(protect the portable folder accordingly)*. Status shows `Configured` once saved.
 3. Open the **Profiles & Prompts** tab:
    - Select your profile (default: **General Filing**, marked `(Active)`).
    - Choose your **AI Provider & Model**. Type inside the editable model box to filter live provider models (for example, `gemini flash` or `claude sonnet`), or click **Refresh** to reload the provider's model catalog.

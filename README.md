@@ -30,6 +30,8 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 - **History, Corrections & Undo**
   - Records original and current locations, alternative destinations considered, batch groupings, `Auto-filed` actions, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
   - Supports **Move to another destination**, **Reprocess selected** (preserving manual destination selections), **Select Same Batch**, single or **Batch Undo** (including auto-filed items, with self-move suppression and overwrite protection), and **Remove from History** (`Delete`) to forget old or deleted-file records.
+- **Portable Mode & Flexible Storage**
+  - Supports **Portable Mode** (carrying settings, profiles, Prompt Library, monitored folders, queue state, history, and API keys alongside `AutofilerII.exe` in `data\autofiler.db`) via a `portable.txt` marker file, an existing `data\autofiler.db`, or the `--portable` / `--data-dir <folder>` CLI flags, with isolated per-instance single-instance IPC and a **Storage & Portable Mode** panel in **Settings**.
 - **System Tray, Startup & File Explorer Integration**
   - Runs quietly in the Windows system tray with live queue counts, `[Running • Auto]` / `[Paused • Auto]` folder indicators, separate Windows notifications for decisions/auto-file conflicts and completed auto-filings, **Pause All / Resume All**, and a **Start with Windows (minimized to tray)** setting.
   - Remembers window size, position, maximized state, and pane splitter widths across restarts.
@@ -38,7 +40,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 ## Requirements
 
 - Windows 10 or Windows 11 (64-bit)
-- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.1-win-x64/`)
+- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.2-win-x64-portable/` or `release/AutofilerII-v0.2.2-win-x64/`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (only required for building from source)
 
 ## Getting Started
@@ -57,13 +59,15 @@ dotnet build AutofilerII.sln -c Release
 dotnet run --project src/Autofiler.App/Autofiler.App.csproj
 
 # Publish a self-contained Windows x64 release (no .NET runtime required)
-dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.1-win-x64
+dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.2-win-x64
 ```
 
 ### Command-Line Options
 
 - `--minimized` — Start directly in the Windows system tray without showing the main window.
 - `--organize <path1> [path2 ...]` — Queue one or more files for immediate review (forwards to the running instance if already open).
+- `--portable` — Store all settings, profiles, history, and portable API keys alongside the executable in `<AppDir>\data\autofiler.db`.
+- `--data-dir <folder>` — Store the portable database (`autofiler.db`) in a specific custom folder.
 
 ## Project Structure
 
@@ -107,8 +111,8 @@ Full user and technical guides are available in the [`docs/`](docs/README.md) di
 
 ## Storage & Security
 
-- **Local Database**: Stored in `%LocalAppData%\AutofilerII\autofiler.db` using SQLite in WAL mode (profiles, prompt library, monitored folders, queue state, history, and settings).
-- **API Credentials**: Encrypted at rest using Windows DPAPI (`System.Security.Cryptography.ProtectedData`) scoped to the current Windows user.
+- **Standard Mode (default)**: Stores the SQLite WAL database in `%LocalAppData%\AutofilerII\autofiler.db` and encrypts AI provider API keys at rest using Windows DPAPI (`System.Security.Cryptography.ProtectedData`) scoped to the current Windows user.
+- **Portable Mode**: Activated automatically by placing a `portable.txt` (or `.portable`) file next to `AutofilerII.exe` (included in `AutofilerII-v0.2.2-win-x64-portable.zip`), by an existing `data\autofiler.db`, or via `--portable` / `--data-dir <folder>`. Stores all settings, profiles, Prompt Library templates, monitored folders, queue state, history, and portable API keys in `<AppDir>\data\autofiler.db` (or the chosen `--data-dir`) so the entire app can travel across Windows PCs without re-entering keys. *(Note: in portable mode, anyone with read access to the portable folder can read stored API keys.)*
 
 ## Running Tests
 

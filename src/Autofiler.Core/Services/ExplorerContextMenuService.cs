@@ -21,7 +21,12 @@ public sealed class ExplorerContextMenuService
         }
     }
 
-    public (bool Success, string Message) Register(string executablePath)
+    public static string BuildOrganizeCommand(string executablePath, string? extraArguments = null) =>
+        string.IsNullOrWhiteSpace(extraArguments)
+            ? $"\"{executablePath}\" --organize \"%1\""
+            : $"\"{executablePath}\" {extraArguments.Trim()} --organize \"%1\"";
+
+    public (bool Success, string Message) Register(string executablePath, string? extraArguments = null)
     {
         try
         {
@@ -37,7 +42,7 @@ public sealed class ExplorerContextMenuService
 
             using (var cmdKey = Registry.CurrentUser.CreateSubKey(CommandKeyPath))
             {
-                cmdKey.SetValue(null, $"\"{executablePath}\" --organize \"%1\"");
+                cmdKey.SetValue(null, BuildOrganizeCommand(executablePath, extraArguments));
             }
 
             return (true, $"Registered File Explorer right-click command: \"{MenuLabel}\".");

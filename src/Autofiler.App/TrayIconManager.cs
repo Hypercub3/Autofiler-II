@@ -157,11 +157,12 @@ public sealed class TrayIconManager : IDisposable
         int queued = queue.Count;
         int needsDecision = queue.Count(i => i.Status == QueueItemStatus.NeedsDecision);
 
+        string appLabel = _orchestrator.Database.IsPortableMode ? "Autofiler II (Portable)" : "Autofiler II";
         string tip = queued > 0
             ? (needsDecision > 0
-                ? $"Autofiler II — {queued} queued ({needsDecision} need decision)"
-                : $"Autofiler II — {queued} queued • {running} watching")
-            : $"Autofiler II ({running} watching, {folders.Count - running} paused)";
+                ? $"{appLabel} — {queued} queued ({needsDecision} need decision)"
+                : $"{appLabel} — {queued} queued • {running} watching")
+            : $"{appLabel} ({running} watching, {folders.Count - running} paused)";
 
         _notifyIcon.Text = tip.Length > 63 ? tip[..63] : tip;
     }

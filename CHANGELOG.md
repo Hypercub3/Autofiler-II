@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+### Added
+- **True Portable Mode & Portable Release Package**: Autofiler II can now carry all settings, profiles, Prompt Library templates, monitored folder configs, queue items, history, and AI provider API keys alongside the application in `<AppDir>\data\autofiler.db`.
+  - Automatically activates when a `portable.txt` (or `.portable`) marker file or an existing `data\autofiler.db` sits next to `AutofilerII.exe`, or when launched with `--portable` or `--data-dir <folder>` (`StoragePathResolver`).
+  - **Portable Credential Storage**: In portable mode, saved API keys are stored portably inside the local SQLite database (`portable-v1:` format) so they travel across Windows PCs without re-entering (while standard `%LocalAppData%` mode continues to use per-user Windows DPAPI encryption, and portable mode remains backward-compatible with DPAPI entries on the same machine).
+  - **Scoped Single-Instance Isolation**: Portable and `--data-dir` instances derive per-database single-instance Mutex and Named Pipe names so a portable copy can run alongside a standard installation (or another portable copy) without collision, while still coalescing Explorer `--organize` calls to the right instance.
+  - **Settings UI & Window Indicators**: Added a **Storage & Portable Mode** card in **Settings** showing the active storage mode, activation reason, selectable database path, and an **Open Data Folder** button; portable instances also display `(Portable)` in the window title and system tray tooltip, and preserve `--portable` / `--data-dir` flags if Startup or Explorer integration is registered.
+  - Added dedicated portable release archive packaging (`AutofilerII-v0.2.2-win-x64-portable.zip` shipping with `portable.txt` pre-configured) alongside the standard self-contained build (`AutofilerII-v0.2.2-win-x64.zip`).
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

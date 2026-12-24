@@ -9,7 +9,6 @@ namespace Autofiler.App;
 
 public partial class App : WpfApplication
 {
-    private const string MutexName = "Local\\AutofilerII_SingleInstance_v1";
     private Mutex? _singleInstanceMutex;
     private AutofilerDatabase? _database;
     private QueueOrchestrator? _orchestrator;
@@ -22,28 +21,29 @@ public partial class App : WpfApplication
     {
         base.OnStartup(e);
 
-        var organizePaths = ParseOrganizeArgs(e.Args);
+        var storageLocation = StoragePathResolver.Resolve(e.Args);
+        var organizePaths = StoragePathResolver.ParseOrganizeArgs(e.Args);
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
-        _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
+        _singleInstanceMutex = new Mutex(true, storageLocation.MutexName, out bool createdNew);
         if (!createdNew)
         {
             // Forward command to running instance and exit
-            SingleInstanceIpcService.SendToPrimaryInstance(organizePaths);
+            SingleInstanceIpcService.SendToPrimaryInstance(organizePaths, storageLocation.PipeName);
             Shutdown(0);
             return;
         }
 
-        _database = new AutofilerDatabase();
+        _database = new AutofilerDatabase(storageLocation);
         _orchestrator = new QueueOrchestrator(_database);
         _orchestrator.StartMonitoring();
 
-        _ipc = new SingleInstanceIpcService();
+        _ipc = new SingleInstanceIpcService(storageLocation.PipeName);
         _ipc.OrganizeFilesRequested += OnIpcOrganizeFilesRequested;
         _ipc.ActivateWindowRequested += (_, _) => Dispatcher.Invoke(ShowAndActivateMainWindow);
         _ipc.StartServer();
 
-        _mainWindow = new MainWindow(_orchestrator, RequestExplicitExit);
+        _mainWindow = new MainWindow(_orchestrator, RequestExplicitExit, storageLocation);
         MainWindow = _mainWindow;
 
         _tray = new TrayIconManager(
@@ -117,29 +117,5 @@ public partial class App : WpfApplication
         _singleInstanceMutex?.ReleaseMutex();
         _singleInstanceMutex?.Dispose();
         Shutdown(0);
-    }
-
-    private static List<string> ParseOrganizeArgs(string[] args)
-    {
-        var list = new List<string>();
-        bool expectingPath = false;
-        foreach (var arg in args)
-        {
-            if (arg.Equals("--organize", StringComparison.OrdinalIgnoreCase))
-            {
-                expectingPath = true;
-                continue;
-            }
-            if (arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                expectingPath = false;
-                continue;
-            }
-            if (expectingPath || File.Exists(arg))
-            {
-                list.Add(arg);
-            }
-        }
-        return list;
     }
 }

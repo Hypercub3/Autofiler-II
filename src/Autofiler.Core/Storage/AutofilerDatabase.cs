@@ -15,9 +15,17 @@ public sealed class AutofilerDatabase : IDisposable
     };
 
     public string DatabasePath { get; }
+    public bool IsPortableMode { get; }
+    public string StorageModeReason { get; }
 
-    public AutofilerDatabase(string? databasePath = null)
+    public AutofilerDatabase(StorageLocationInfo location)
+        : this(location.DatabasePath, location.IsPortable, location.ModeReason)
     {
+    }
+
+    public AutofilerDatabase(string? databasePath = null, bool isPortableMode = false, string? storageModeReason = null)
+    {
+        IsPortableMode = isPortableMode;
         if (string.IsNullOrWhiteSpace(databasePath))
         {
             var appData = Path.Combine(
@@ -25,6 +33,7 @@ public sealed class AutofilerDatabase : IDisposable
                 "AutofilerII");
             Directory.CreateDirectory(appData);
             DatabasePath = Path.Combine(appData, "autofiler.db");
+            StorageModeReason = storageModeReason ?? "Standard per-user (%LocalAppData%)";
         }
         else
         {
@@ -32,6 +41,7 @@ public sealed class AutofilerDatabase : IDisposable
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
             DatabasePath = databasePath;
+            StorageModeReason = storageModeReason ?? (isPortableMode ? "Portable storage" : "Custom database path");
         }
 
         _connectionString = new SqliteConnectionStringBuilder

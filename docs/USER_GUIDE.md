@@ -235,7 +235,8 @@ Profiles bundle file eligibility filters, exclusions, evidence switches, AI mode
 
 ### AI Provider Credentials
 - Configure per-provider API keys for **OpenAI**, **Google**, **Anthropic**, and **OpenRouter**.
-- Keys are encrypted via Windows DPAPI (`CurrentUser`), never written in plaintext, and can be cleared individually with **Clear**.
+- In **Standard Mode**, keys are encrypted via Windows DPAPI (`CurrentUser`), never written in plaintext, and can be cleared individually with **Clear**.
+- In **Portable Mode**, keys are stored portably inside the local database (`data\autofiler.db`) so they travel seamlessly across PCs with zero friction *(anyone with read access to the portable folder can read stored keys)*.
 
 ### AI Destination Context
 - Configure **Max discovered folders sent to AI** (`MaxCandidateFoldersForAi`, default `80`, range `10–5000`) or enable **Send all discovered subfolders (no limit)** (`UnlimitedCandidateFoldersForAi`) to control how many existing destination folders are included during per-file ranking and cohort folder consolidation (useful for large libraries with hundreds of subfolders).
@@ -249,6 +250,10 @@ Profiles bundle file eligibility filters, exclusions, evidence switches, AI mode
 - **Start Autofiler II automatically minimized to the system tray when Windows starts**: Registers `"<AutofilerII.exe>" --minimized` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`AutofilerII`).
 - **Show Windows tray notifications when monitored folders need a decision or hit an auto-file conflict** *(enabled by default)*: Alerts you when a newly arrived monitored file requires a decision, falls below the auto-file threshold, or hits a destination conflict. Clicking the notification opens the **Filing Queue** tab.
 - **Show Windows tray notifications when monitored folders auto-file arriving files** *(enabled by default)*: Displays a concise confirmation (`"filename.pdf" -> Taxes (91% confidence). Click to view in History.`). Clicking the notification opens the **History & Undo** tab directly.
+
+### Storage & Portable Mode
+- Displays the active storage mode (**Portable** vs **Standard (per-user AppData)**), how it was activated (`portable.txt`, existing `data\autofiler.db`, `--portable`, `--data-dir`, or default `%LocalAppData%`), and the active `autofiler.db` path with an **Open Data Folder** button.
+- Portable instances also show **`(Portable)`** in the window title and system tray tooltip, and preserve `--portable` / `--data-dir` arguments if **Start with Windows** or **Register Explorer Command** is enabled.
 
 ---
 
