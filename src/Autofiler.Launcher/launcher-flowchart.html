@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autofiler II.exe Launcher Flowchart</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .flow-node {
+      transition: opacity 180ms ease, filter 180ms ease;
+      cursor: pointer;
+    }
+    .flow-edge {
+      transition: opacity 180ms ease, stroke-width 180ms ease;
+    }
+    .dimmed {
+      opacity: 0.22;
+    }
+    .active-edge {
+      stroke-width: 2.5 !important;
+    }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-1.5 space-y-2.5 min-w-0">
+    <!-- Compact scenario filter bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Trace launcher path">
+        <span class="text-[var(--muted-foreground)] mr-1">Trace path:</span>
+        <button data-path="all" class="path-btn px-2.5 py-1 rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">All</button>
+        <button data-path="normal" class="path-btn px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)]">Normal Launch</button>
+        <button data-path="build" class="path-btn px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)]">First-Run Build</button>
+        <button data-path="fallback" class="path-btn px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)]">Release Fallback</button>
+        <button data-path="error" class="path-btn px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)]">Error</button>
+      </div>
+      <span class="text-[var(--muted-foreground)] hidden sm:inline">Click any step for details</span>
+    </div>
+
+    <!-- Responsive SVG Flowchart -->
+    <div class="w-full overflow-x-auto">
+      <svg viewBox="0 0 860 330" class="w-full min-w-[720px] h-auto block select-none" role="img" aria-label="Flowchart of Autofiler II.exe launcher execution">
+        <defs>
+          <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--muted-foreground)" />
+          </marker>
+          <marker id="arrow-primary" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--primary)" />
+          </marker>
+          <marker id="arrow-success" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--success)" />
+          </marker>
+          <marker id="arrow-error" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="var(--error)" />
+          </marker>
+        </defs>
+
+        <!-- EDGES -->
+        <!-- Start -> Release Exe Exists? -->
+        <g class="flow-edge" data-paths="all,normal,build,fallback,error">
+          <line x1="150" y1="62" x2="188" y2="62" stroke="var(--muted-foreground)" stroke-width="1.6" marker-end="url(#arrow-muted)" />
+        </g>
+
+        <!-- Release Exe Exists? --Yes--> Launch AutofilerII.exe -->
+        <g class="flow-edge" data-paths="all,normal">
+          <line x1="330" y1="62" x2="564" y2="62" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arrow-success)" />
+          <text x="445" y="53" text-anchor="middle" font-size="12" font-weight="600" fill="var(--success)">Yes</text>
+        </g>
+
+        <!-- Release Exe Exists? --No--> csproj Exists? -->
+        <g class="flow-edge" data-paths="all,build,fallback,error">
+          <line x1="259" y1="100" x2="259" y2="146" stroke="var(--muted-foreground)" stroke-width="1.6" marker-end="url(#arrow-muted)" />
+          <text x="275" y="128" font-size="12" font-weight="600" fill="var(--muted-foreground)">No</text>
+        </g>
+
+        <!-- csproj Exists? --Yes--> dotnet build -->
+        <g class="flow-edge" data-paths="all,build,fallback,error">
+          <line x1="330" y1="184" x2="378" y2="184" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arrow-primary)" />
+          <text x="353" y="175" text-anchor="middle" font-size="12" font-weight="600" fill="var(--primary)">Yes</text>
+        </g>
+
+        <!-- csproj Exists? --No--> Fallback release/* -->
+        <g class="flow-edge" data-paths="all,fallback,error">
+          <path d="M 259 222 L 259 282 L 378 282" fill="none" stroke="var(--muted-foreground)" stroke-width="1.6" marker-end="url(#arrow-muted)" />
+          <text x="275" y="254" font-size="12" font-weight="600" fill="var(--muted-foreground)">No</text>
+        </g>
+
+        <!-- dotnet build --OK--> Launch AutofilerII.exe -->
+        <g class="flow-edge" data-paths="all,build">
+          <path d="M 526 172 L 548 172 L 548 76 L 564 76" fill="none" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arrow-success)" />
+          <text x="537" y="132" text-anchor="end" font-size="12" font-weight="600" fill="var(--success)">OK</text>
+        </g>
+
+        <!-- dotnet build --Fail--> Fallback release/* -->
+        <g class="flow-edge" data-paths="all,fallback,error">
+          <line x1="452" y1="216" x2="452" y2="244" stroke="var(--error)" stroke-width="1.6" marker-end="url(#arrow-error)" />
+          <text x="470" y="234" font-size="12" font-weight="600" fill="var(--error)">Fail</text>
+        </g>
+
+        <!-- Fallback release/* --Found--> Launch AutofilerII.exe -->
+        <g class="flow-edge" data-paths="all,fallback">
+          <path d="M 526 268 L 642 268 L 642 104" fill="none" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arrow-success)" />
+          <text x="584" y="259" text-anchor="middle" font-size="12" font-weight="600" fill="var(--success)">Found</text>
+        </g>
+
+        <!-- Fallback release/* --Missing--> Error MessageBox -->
+        <g class="flow-edge" data-paths="all,error">
+          <line x1="526" y1="292" x2="720" y2="292" stroke="var(--error)" stroke-width="1.6" marker-end="url(#arrow-error)" />
+          <text x="642" y="310" text-anchor="middle" font-size="12" font-weight="600" fill="var(--error)">Not found</text>
+        </g>
+
+        <!-- Launch AutofilerII.exe --OK--> Exit 0 -->
+        <g class="flow-edge" data-paths="all,normal,build,fallback">
+          <line x1="704" y1="62" x2="740" y2="62" stroke="var(--success)" stroke-width="1.6" marker-end="url(#arrow-success)" />
+        </g>
+
+        <!-- Launch AutofilerII.exe --Exception--> Error MessageBox -->
+        <g class="flow-edge" data-paths="all,error">
+          <path d="M 686 100 L 686 274 L 720 274" fill="none" stroke="var(--error)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow-error)" />
+          <text x="694" y="192" font-size="12" font-weight="600" fill="var(--error)">Err</text>
+        </g>
+
+        <!-- NODES -->
+        <!-- 1. Start -->
+        <g class="flow-node" data-id="start" data-paths="all,normal,build,fallback,error">
+          <rect x="10" y="30" width="140" height="64" rx="12" fill="var(--card)" stroke="var(--primary)" stroke-width="2" />
+          <text x="80" y="57" text-anchor="middle" font-size="13" font-weight="700" fill="var(--foreground)">Autofiler II.exe</text>
+          <text x="80" y="76" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">WinExe + CLI args</text>
+        </g>
+
+        <!-- 2. Decision: Release exe exists? -->
+        <g class="flow-node" data-id="check-exe" data-paths="all,normal,build,fallback,error">
+          <polygon points="259,24 330,62 259,100 188,62" fill="var(--card)" stroke="var(--border)" stroke-width="1.8" />
+          <text x="259" y="58" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">Release exe</text>
+          <text x="259" y="74" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">exists?</text>
+        </g>
+
+        <!-- 3. Decision: .csproj exists? -->
+        <g class="flow-node" data-id="check-proj" data-paths="all,build,fallback,error">
+          <polygon points="259,146 330,184 259,222 188,184" fill="var(--card)" stroke="var(--border)" stroke-width="1.8" />
+          <text x="259" y="180" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">Autofiler.App</text>
+          <text x="259" y="196" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">.csproj?</text>
+        </g>
+
+        <!-- 4. Action: dotnet build -->
+        <g class="flow-node" data-id="build" data-paths="all,build,fallback,error">
+          <rect x="380" y="152" width="146" height="64" rx="8" fill="var(--card)" stroke="var(--primary)" stroke-width="1.8" />
+          <text x="453" y="179" text-anchor="middle" font-size="13" font-weight="600" fill="var(--foreground)">dotnet build</text>
+          <text x="453" y="198" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">-c Release</text>
+        </g>
+
+        <!-- 5. Decision/Fallback: release/* -->
+        <g class="flow-node" data-id="fallback" data-paths="all,fallback,error">
+          <rect x="380" y="246" width="146" height="64" rx="8" fill="var(--card)" stroke="var(--warning)" stroke-width="1.8" />
+          <text x="453" y="273" text-anchor="middle" font-size="13" font-weight="600" fill="var(--foreground)">Probe release\</text>
+          <text x="453" y="292" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">*\AutofilerII.exe</text>
+        </g>
+
+        <!-- 6. Action: Launch AutofilerII.exe -->
+        <g class="flow-node" data-id="launch" data-paths="all,normal,build,fallback,error">
+          <rect x="566" y="24" width="138" height="76" rx="8" fill="var(--card)" stroke="var(--success)" stroke-width="2" />
+          <text x="635" y="51" text-anchor="middle" font-size="13" font-weight="700" fill="var(--foreground)">Start Process</text>
+          <text x="635" y="70" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">AutofilerII.exe</text>
+          <text x="635" y="86" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">+ quoted args</text>
+        </g>
+
+        <!-- 7. Exit 0 -->
+        <g class="flow-node" data-id="exit-ok" data-paths="all,normal,build,fallback">
+          <rect x="742" y="34" width="108" height="56" rx="28" fill="var(--card)" stroke="var(--success)" stroke-width="2" />
+          <text x="796" y="59" text-anchor="middle" font-size="13" font-weight="700" fill="var(--success)">Exit (0)</text>
+          <text x="796" y="76" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">App running</text>
+        </g>
+
+        <!-- 8. Error Dialog + Exit 1 -->
+        <g class="flow-node" data-id="error" data-paths="all,error">
+          <rect x="722" y="248" width="128" height="62" rx="10" fill="var(--card)" stroke="var(--error)" stroke-width="2" />
+          <text x="786" y="275" text-anchor="middle" font-size="13" font-weight="700" fill="var(--error)">MessageBox</text>
+          <text x="786" y="294" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Error · Exit (1)</text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- Compact detail readout -->
+    <div id="detail" class="pt-2 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)] leading-relaxed">
+      <span class="font-semibold text-[var(--foreground)]">Overview:</span>
+      <code class="text-[var(--code-foreground)]">Autofiler II.exe</code> resolves paths relative to its own folder, launches the Release WPF app directly with no console window, builds on demand if missing, or falls back to <code class="text-[var(--code-foreground)]">release\*\AutofilerII.exe</code>.
+    </div>
+  </div>
+
+  <script>
+    const details = {
+      start: ['Autofiler II.exe', 'Runs as a standalone .NET Framework WinExe (no console flash) and computes rootDir from AppDomain.CurrentDomain.BaseDirectory.'],
+      'check-exe': ['Check Release Binary', 'Looks for src\\Autofiler.App\\bin\\Release\\net8.0-windows\\AutofilerII.exe. On normal runs, this exists and launches immediately.'],
+      'check-proj': ['Check Source Project', 'If the Release exe is missing, checks whether src\\Autofiler.App\\Autofiler.App.csproj is present so it can compile on demand.'],
+      build: ['Build on Demand', 'Runs "dotnet build src\\Autofiler.App\\Autofiler.App.csproj -c Release" with a visible console window so first-run build progress is shown.'],
+      fallback: ['Fallback Release Package', 'Scans release\\ subfolders in reverse alphabetical order (newest version first) for a self-contained AutofilerII.exe.'],
+      launch: ['Start AutofilerII.exe', 'Quotes and forwards all CLI arguments (--minimized, --organize, or dropped file paths) via Process.Start with UseShellExecute = true and preserves CurrentDirectory.'],
+      'exit-ok': ['Launcher Exits (0)', 'The launcher terminates immediately while AutofilerII.exe runs independently (or forwards args to an already-running instance via single-instance IPC).'],
+      error: ['Error Dialog & Exit (1)', 'Displays a Windows MessageBox describing the build failure, missing binary, or launch exception and exits with code 1.']
+    };
+
+    const buttons = document.querySelectorAll('.path-btn');
+    const nodes = document.querySelectorAll('.flow-node');
+    const edges = document.querySelectorAll('.flow-edge');
+    const detailEl = document.getElementById('detail');
+
+    function setPath(path) {
+      buttons.forEach(btn => {
+        const active = btn.dataset.path === path;
+        btn.classList.toggle('bg-[var(--primary)]', active);
+        btn.classList.toggle('text-[var(--primary-foreground)]', active);
+        btn.classList.toggle('border-[var(--primary)]', active);
+        btn.classList.toggle('font-medium', active);
+        btn.classList.toggle('bg-[var(--card)]', !active);
+        btn.classList.toggle('text-[var(--foreground)]', !active);
+        btn.classList.toggle('border-[var(--border)]', !active);
+      });
+
+      nodes.forEach(n => {
+        const match = n.dataset.paths.split(',').includes(path);
+        n.classList.toggle('dimmed', !match);
+      });
+
+      edges.forEach(e => {
+        const match = e.dataset.paths.split(',').includes(path);
+        e.classList.toggle('dimmed', !match);
+        e.querySelectorAll('line, path').forEach(el => {
+          el.classList.toggle('active-edge', match && path !== 'all');
+        });
+      });
+    }
+
+    buttons.forEach(btn => btn.addEventListener('click', () => setPath(btn.dataset.path)));
+
+    nodes.forEach(node => {
+      node.addEventListener('click', () => {
+        const info = details[node.dataset.id];
+        if (info) {
+          detailEl.innerHTML = `<span class="font-semibold text-[var(--foreground)]">${info[0]}:</span> ${info[1]}`;
+        }
+      });
+    });
+  </script>
+</body>
+</html>

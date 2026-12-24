@@ -4,6 +4,8 @@ using Microsoft.Data.Sqlite;
 
 namespace Autofiler.Core.Storage;
 
+public sealed record RestoreDefaultsResult(int RestoredCount, int ResetCount, int UnchangedCount);
+
 public sealed class AutofilerDatabase : IDisposable
 {
     private readonly string _connectionString;
@@ -126,43 +128,303 @@ public sealed class AutofilerDatabase : IDisposable
         }
     }
 
+    private static List<PromptTemplate> CreateCoreBuiltInPromptTemplates() =>
+    [
+        new PromptTemplate
+        {
+            Id = "builtin-understand-default",
+            Name = "Standard File Understanding",
+            TaskType = PromptTaskType.UnderstandFile,
+            Body = DefaultPrompts.UnderstandFile,
+            IsBuiltIn = true
+        },
+        new PromptTemplate
+        {
+            Id = "builtin-rank-default",
+            Name = "Standard Destination Ranking",
+            TaskType = PromptTaskType.RankDestinations,
+            Body = DefaultPrompts.RankDestinations,
+            IsBuiltIn = true
+        },
+        new PromptTemplate
+        {
+            Id = "builtin-rank-cohort-consolidated",
+            Name = "Cohort-Consolidated Destination Ranking",
+            TaskType = PromptTaskType.RankDestinations,
+            Body = DefaultPrompts.CohortConsolidatedRankDestinations,
+            IsBuiltIn = true
+        },
+        new PromptTemplate
+        {
+            Id = "builtin-filename-default",
+            Name = "Clean Descriptive Filenames",
+            TaskType = PromptTaskType.SuggestFilenames,
+            Body = DefaultPrompts.SuggestFilenames,
+            IsBuiltIn = true
+        },
+        new PromptTemplate
+        {
+            Id = "builtin-ranking-instructions-default",
+            Name = "Standard Ranking Instructions",
+            TaskType = PromptTaskType.RankingInstructions,
+            Body = DefaultPrompts.RankingInstructions,
+            IsBuiltIn = true
+        }
+    ];
+
+    private static List<FilingProfile> CreateBuiltInProfiles(AiProviderType aiProvider, string aiModel) =>
+    [
+        new FilingProfile
+        {
+            Id = "default-general",
+            Name = "General Filing",
+            Description = "Organize all eligible files with content inspection, deeper destination folders, and filename suggestions.",
+            FileTypePreset = FileTypePreset.AllFiles,
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel
+        },
+        new FilingProfile
+        {
+            Id = "default-documents",
+            Name = "Documents Only",
+            Description = "Focus exclusively on PDFs, Office documents, text, and spreadsheets.",
+            FileTypePreset = FileTypePreset.DocumentsOnly,
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel
+        },
+        new FilingProfile
+        {
+            Id = "default-installers",
+            Name = "Installers & Programs",
+            Description = "Organize Windows installers, executables, portable archives, scripts, plugins, and packages into consolidated category folders with clean versioned filenames.",
+            FileTypePreset = FileTypePreset.InstallersAndPrograms,
+            CustomAllowedExtensions = FilingProfile.FormatExtensionsForPreset(FileTypePreset.InstallersAndPrograms),
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.InstallersRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandInstallers,
+            RankDestinationsPrompt = DefaultPrompts.RankInstallersDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestInstallerFilenames
+        },
+        new FilingProfile
+        {
+            Id = "default-downloads",
+            Name = "Downloads Triage",
+            Description = "Sort mixed browser downloads (documents, installers, archives, images, and media) into a few clean top-level folders while stripping browser copy suffixes and messy slugs.",
+            FileTypePreset = FileTypePreset.AllFiles,
+            CustomAllowedExtensions = string.Empty,
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.DownloadsRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandDownloads,
+            RankDestinationsPrompt = DefaultPrompts.RankDownloadsDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestDownloadsFilenames
+        },
+        new FilingProfile
+        {
+            Id = "default-existing-only",
+            Name = "Existing Folders Only",
+            Description = "Strictly route files into your existing folder hierarchy without proposing new folders or renaming files. Ideal for curated folder trees and monitored auto-filing.",
+            FileTypePreset = FileTypePreset.AllFiles,
+            CustomAllowedExtensions = string.Empty,
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = false,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = false,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.ExistingOnlyRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandFile,
+            RankDestinationsPrompt = DefaultPrompts.RankExistingOnlyDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestFilenames
+        },
+        new FilingProfile
+        {
+            Id = "default-ebooks",
+            Name = "Ebooks & Reference Library",
+            Description = "Organize ebooks, manuals, comics, and reference books into consolidated subject, genre, or author folders with clean Author - Title filenames.",
+            FileTypePreset = FileTypePreset.Ebooks,
+            CustomAllowedExtensions = FilingProfile.FormatExtensionsForPreset(FileTypePreset.Ebooks),
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.EbooksRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandEbooks,
+            RankDestinationsPrompt = DefaultPrompts.RankEbooksDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestEbooksFilenames
+        },
+        new FilingProfile
+        {
+            Id = "default-code-scripts",
+            Name = "Code, Scripts & Configs",
+            Description = "Organize loose source files, automation scripts, queries, and config files by project or language without renaming files and while skipping repo/build directories.",
+            FileTypePreset = FileTypePreset.CodeAndData,
+            CustomAllowedExtensions = FilingProfile.FormatExtensionsForPreset(FileTypePreset.CodeAndData),
+            ExcludedFoldersAndPatterns = "node_modules, .git, bin, obj, dist, build, __pycache__, .venv, venv, .vs, .idea",
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = false,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.CodeRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandCode,
+            RankDestinationsPrompt = DefaultPrompts.RankCodeDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestFilenames
+        },
+        new FilingProfile
+        {
+            Id = "default-research-papers",
+            Name = "Academic & Research Papers",
+            Description = "Organize scholarly papers, preprints, manuscripts, and bibliographies by research topic or project with clean citation-style filenames.",
+            FileTypePreset = FileTypePreset.Custom,
+            CustomAllowedExtensions = ".pdf, .docx, .doc, .md, .tex, .bib, .rtf, .txt",
+            AnalyzeFileContents = true,
+            UseFilenamesInRanking = true,
+            UseMetadataInRanking = true,
+            AllowDeeperSubfoldersAsDestinations = true,
+            AllowNewFolderSuggestions = true,
+            NewFolderGroupingMode = NewFolderGroupingMode.Consolidated,
+            SuggestFilenames = true,
+            AiProvider = aiProvider,
+            AiModel = aiModel,
+            CustomInstructions = DefaultPrompts.ResearchRankingInstructions,
+            UnderstandFilePrompt = DefaultPrompts.UnderstandResearch,
+            RankDestinationsPrompt = DefaultPrompts.RankResearchDestinations,
+            SuggestFilenamesPrompt = DefaultPrompts.SuggestResearchFilenames
+        }
+    ];
+
+    private (AiProviderType Provider, string Model) GetInheritedAiDefaults(List<FilingProfile> currentProfiles)
+    {
+        var settings = GetSettings();
+        var activeProfile = !string.IsNullOrWhiteSpace(settings.ActiveProfileId)
+            ? currentProfiles.FirstOrDefault(p => string.Equals(p.Id, settings.ActiveProfileId, StringComparison.Ordinal))
+            : null;
+        var provider = activeProfile?.AiProvider ?? AiProviderType.OpenAI;
+        var model = !string.IsNullOrWhiteSpace(activeProfile?.AiModel) ? activeProfile.AiModel : "gpt-4o-mini";
+        return (provider, model);
+    }
+
+    public RestoreDefaultsResult RestoreDefaultProfiles(bool resetExistingBuiltIns = false)
+    {
+        var currentProfiles = GetProfiles();
+        var byId = currentProfiles.ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var (inheritedProvider, inheritedModel) = GetInheritedAiDefaults(currentProfiles);
+
+        int restored = 0;
+        int reset = 0;
+        int unchanged = 0;
+
+        foreach (var builtIn in CreateBuiltInProfiles(inheritedProvider, inheritedModel))
+        {
+            if (!byId.TryGetValue(builtIn.Id, out var existing))
+            {
+                SaveProfile(builtIn);
+                restored++;
+            }
+            else if (resetExistingBuiltIns)
+            {
+                builtIn.CreatedAt = existing.CreatedAt;
+                builtIn.AiProvider = existing.AiProvider;
+                builtIn.AiModel = !string.IsNullOrWhiteSpace(existing.AiModel) ? existing.AiModel : inheritedModel;
+                SaveProfile(builtIn);
+                reset++;
+            }
+            else
+            {
+                unchanged++;
+            }
+        }
+
+        var settings = GetSettings();
+        if (string.IsNullOrWhiteSpace(settings.ActiveProfileId) || GetProfile(settings.ActiveProfileId) is null)
+        {
+            settings.ActiveProfileId = "default-general";
+            SaveSettings(settings);
+        }
+
+        return new RestoreDefaultsResult(restored, reset, unchanged);
+    }
+
+    public RestoreDefaultsResult RestoreCorePromptTemplates(bool resetExistingBuiltIns = false)
+    {
+        var currentPrompts = GetPromptTemplates();
+        var byId = currentPrompts.ToDictionary(p => p.Id, StringComparer.Ordinal);
+
+        int restored = 0;
+        int reset = 0;
+        int unchanged = 0;
+
+        foreach (var builtIn in CreateCoreBuiltInPromptTemplates())
+        {
+            if (!byId.TryGetValue(builtIn.Id, out var existing))
+            {
+                SavePromptTemplate(builtIn);
+                restored++;
+            }
+            else if (resetExistingBuiltIns)
+            {
+                builtIn.CreatedAt = existing.CreatedAt;
+                SavePromptTemplate(builtIn);
+                reset++;
+            }
+            else
+            {
+                unchanged++;
+            }
+        }
+
+        return new RestoreDefaultsResult(restored, reset, unchanged);
+    }
+
     private void SeedDefaultsIfEmpty()
     {
         var profiles = GetProfiles();
         if (profiles.Count == 0)
         {
-            var general = new FilingProfile
-            {
-                Id = "default-general",
-                Name = "General Filing",
-                Description = "Organize all eligible files with content inspection, deeper destination folders, and filename suggestions.",
-                FileTypePreset = FileTypePreset.AllFiles,
-                AnalyzeFileContents = true,
-                UseFilenamesInRanking = true,
-                UseMetadataInRanking = true,
-                AllowDeeperSubfoldersAsDestinations = true,
-                AllowNewFolderSuggestions = true,
-                SuggestFilenames = true,
-                AiProvider = AiProviderType.OpenAI,
-                AiModel = "gpt-4o-mini"
-            };
+            var initialBuiltIns = CreateBuiltInProfiles(AiProviderType.OpenAI, "gpt-4o-mini");
+            var general = initialBuiltIns.First(p => p.Id == "default-general");
+            var docsOnly = initialBuiltIns.First(p => p.Id == "default-documents");
             SaveProfile(general);
-
-            var docsOnly = new FilingProfile
-            {
-                Id = "default-documents",
-                Name = "Documents Only",
-                Description = "Focus exclusively on PDFs, Office documents, text, and spreadsheets.",
-                FileTypePreset = FileTypePreset.DocumentsOnly,
-                AnalyzeFileContents = true,
-                UseFilenamesInRanking = true,
-                UseMetadataInRanking = true,
-                AllowDeeperSubfoldersAsDestinations = true,
-                AllowNewFolderSuggestions = true,
-                SuggestFilenames = true,
-                AiProvider = AiProviderType.OpenAI,
-                AiModel = "gpt-4o-mini"
-            };
             SaveProfile(docsOnly);
 
             var settings = GetSettings();
@@ -173,63 +435,19 @@ public sealed class AutofilerDatabase : IDisposable
         var prompts = GetPromptTemplates();
         if (prompts.Count == 0)
         {
-            SavePromptTemplate(new PromptTemplate
-            {
-                Id = "builtin-understand-default",
-                Name = "Standard File Understanding",
-                TaskType = PromptTaskType.UnderstandFile,
-                Body = DefaultPrompts.UnderstandFile,
-                IsBuiltIn = true
-            });
-            SavePromptTemplate(new PromptTemplate
-            {
-                Id = "builtin-rank-default",
-                Name = "Standard Destination Ranking",
-                TaskType = PromptTaskType.RankDestinations,
-                Body = DefaultPrompts.RankDestinations,
-                IsBuiltIn = true
-            });
-            SavePromptTemplate(new PromptTemplate
-            {
-                Id = "builtin-rank-cohort-consolidated",
-                Name = "Cohort-Consolidated Destination Ranking",
-                TaskType = PromptTaskType.RankDestinations,
-                Body = DefaultPrompts.CohortConsolidatedRankDestinations,
-                IsBuiltIn = true
-            });
-            SavePromptTemplate(new PromptTemplate
-            {
-                Id = "builtin-filename-default",
-                Name = "Clean Descriptive Filenames",
-                TaskType = PromptTaskType.SuggestFilenames,
-                Body = DefaultPrompts.SuggestFilenames,
-                IsBuiltIn = true
-            });
-            SavePromptTemplate(new PromptTemplate
-            {
-                Id = "builtin-ranking-instructions-default",
-                Name = "Standard Ranking Instructions",
-                TaskType = PromptTaskType.RankingInstructions,
-                Body = DefaultPrompts.RankingInstructions,
-                IsBuiltIn = true
-            });
+            foreach (var template in CreateCoreBuiltInPromptTemplates())
+                SavePromptTemplate(template);
             SetSettingFlag("SeededRankingInstructionsDefault");
             SetSettingFlag("SeededCohortRankPrompt");
         }
         else
         {
+            var coreTemplates = CreateCoreBuiltInPromptTemplates();
             if (!HasSettingFlag("SeededRankingInstructionsDefault"))
             {
                 if (!prompts.Any(p => p.TaskType == PromptTaskType.RankingInstructions))
                 {
-                    SavePromptTemplate(new PromptTemplate
-                    {
-                        Id = "builtin-ranking-instructions-default",
-                        Name = "Standard Ranking Instructions",
-                        TaskType = PromptTaskType.RankingInstructions,
-                        Body = DefaultPrompts.RankingInstructions,
-                        IsBuiltIn = true
-                    });
+                    SavePromptTemplate(coreTemplates.First(t => t.Id == "builtin-ranking-instructions-default"));
                 }
                 SetSettingFlag("SeededRankingInstructionsDefault");
             }
@@ -238,17 +456,50 @@ public sealed class AutofilerDatabase : IDisposable
             {
                 if (!prompts.Any(p => string.Equals(p.Id, "builtin-rank-cohort-consolidated", StringComparison.Ordinal)))
                 {
-                    SavePromptTemplate(new PromptTemplate
-                    {
-                        Id = "builtin-rank-cohort-consolidated",
-                        Name = "Cohort-Consolidated Destination Ranking",
-                        TaskType = PromptTaskType.RankDestinations,
-                        Body = DefaultPrompts.CohortConsolidatedRankDestinations,
-                        IsBuiltIn = true
-                    });
+                    SavePromptTemplate(coreTemplates.First(t => t.Id == "builtin-rank-cohort-consolidated"));
                 }
                 SetSettingFlag("SeededCohortRankPrompt");
             }
+        }
+
+        if (!HasSettingFlag("SeededInstallersProfile"))
+        {
+            var currentProfiles = GetProfiles();
+            if (!currentProfiles.Any(p => string.Equals(p.Id, "default-installers", StringComparison.Ordinal)))
+            {
+                var (inheritedProvider, inheritedModel) = GetInheritedAiDefaults(currentProfiles);
+                var installers = CreateBuiltInProfiles(inheritedProvider, inheritedModel)
+                    .First(p => p.Id == "default-installers");
+                SaveProfile(installers);
+            }
+
+            SetSettingFlag("SeededInstallersProfile");
+        }
+
+        if (!HasSettingFlag("SeededExpandedBuiltInProfiles"))
+        {
+            var currentProfiles = GetProfiles();
+            var (inheritedProvider, inheritedModel) = GetInheritedAiDefaults(currentProfiles);
+            var expandedIds = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "default-downloads",
+                "default-existing-only",
+                "default-ebooks",
+                "default-code-scripts",
+                "default-research-papers"
+            };
+
+            foreach (var profile in CreateBuiltInProfiles(inheritedProvider, inheritedModel))
+            {
+                if (expandedIds.Contains(profile.Id) &&
+                    !currentProfiles.Any(p => string.Equals(p.Id, profile.Id, StringComparison.Ordinal)))
+                {
+                    SaveProfile(profile);
+                    currentProfiles.Add(profile);
+                }
+            }
+
+            SetSettingFlag("SeededExpandedBuiltInProfiles");
         }
     }
 

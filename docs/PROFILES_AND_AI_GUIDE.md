@@ -9,18 +9,26 @@ This guide documents every setting in **Profiles & Prompts**, how file eligibili
 A **Filing Profile** (`FilingProfile`) defines *which* files are eligible, *which* folders or files are excluded, *what* evidence is inspected, *how* destination folders and new-folder cohorts are proposed, and *which* AI provider/model and prompts drive the analysis.
 
 ### Built-In Seeded Profiles
-On first launch, Autofiler II seeds two profiles in `%LocalAppData%\AutofilerII\autofiler.db`:
+On first launch (or upon upgrading an existing database), Autofiler II seeds **8 profiles** in `%LocalAppData%\AutofilerII\autofiler.db` (or `<AppDir>\data\autofiler.db` in Portable Mode):
 
 | Profile Name | ID | Default File Types | Summary |
 | :--- | :--- | :--- | :--- |
 | **General Filing** *(Active)* | `default-general` | `All files` | Organizes all eligible files with content extraction, deeper destination discovery, consolidated new-folder proposals, and filename suggestions. |
 | **Documents Only** | `default-documents` | `Documents` | Focuses exclusively on PDFs, Office documents, text, emails, and spreadsheets. |
+| **Downloads Triage** | `default-downloads` | `All files` | Sorts mixed browser downloads into a few clean consolidated top-level buckets while stripping browser copy suffixes and messy URL/hash slugs. |
+| **Existing Folders Only** | `default-existing-only` | `All files` | Strictly routes files into existing folders (`AllowNewFolderSuggestions = false`, `SuggestFilenames = false`)—ideal for curated folder trees and monitored auto-filing. |
+| **Ebooks & Reference Library** | `default-ebooks` | `Ebooks` | Organizes ebooks, manuals, comics, and reference books into consolidated subject/genre folders with clean `Author - Title (Year).ext` naming. |
+| **Code, Scripts & Configs** | `default-code-scripts` | `Code & Data` | Organizes loose code, scripts, SQL queries, and configs by project or language without renaming files (`SuggestFilenames = false`) while excluding repo/build folders (`node_modules`, `.git`, `bin`, `obj`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.vs`, `.idea`). |
+| **Academic & Research Papers** | `default-research-papers` | `Custom` (`.pdf`, `.docx`, `.doc`, `.md`, `.tex`, `.bib`, `.rtf`, `.txt`) | Organizes scholarly papers, preprints, manuscripts, and bibliographies by research topic/project with citation-style filenames (`FirstAuthor et al. (Year) - Short Paper Title.ext`). |
+| **Installers & Programs** | `default-installers` | `Installers & Programs` | Organizes Windows installers, executables, portable archives, scripts, plugins, and packages into consolidated category folders with clean version- and architecture-preserving filenames. |
 
-### Where Profiles Are Used
-- **Active Profile**: Marked `(Active)` in **Saved Profiles** and displayed in the window header bar. Used by default for **Open Folder...**, **Drag-and-Drop**, **File Explorer (`Organize with Autofiler II`)** (unless the file lives inside a monitored folder), and **Reprocess Selected**.
-- **Per-Monitored-Folder Profile**: Each monitored folder stores its own `ProfileId`, allowing different folders (e.g., `Downloads` vs `Work Inbox` vs `Media Drop`) to run different file filters, AI models, and prompts simultaneously.
-- **One-Time Session Overrides**: When opening **Open Folder...**, changing file types or checkboxes clones the selected profile in memory for that scan session without altering the saved profile.
-- **On-Demand Reprocessing**: In the Filing Queue context menu, **Reprocess ▶** lets you re-evaluate selected rows against the active profile or any other saved profile on the fly.
+> Need to bring back a deleted built-in profile (or reset modified built-in profiles / core Prompt Library templates back to factory defaults)? Use the **Built-In Defaults** card in **Settings**—it never deletes custom profiles or custom Prompt Library templates.
+
+### Where Profiles & Custom Overrides Are Used
+- **Active Profile (with Optional Global Custom Overrides)**: Marked `(Active)` in **Saved Profiles** and displayed in the window header bar. Click **Customize...** right in the header bar to override any rules, exclusions, AI provider/model, thresholds, or prompts on top of the active profile without modifying it or creating a new profile (click **Reset** to return to the base profile's saved settings). Used by default for **Open Folder...**, **Drag-and-Drop**, **File Explorer (`Organize with Autofiler II`)** (unless the file lives inside a monitored folder), and **Reprocess Selected**.
+- **Per-Monitored-Folder Profile & Custom Overrides**: Each monitored folder stores its own `ProfileId` plus an optional sparse `ProfileOverride`, allowing different folders (e.g., `Downloads` vs `Work Inbox` vs `Media Drop`) to customize any subset of file types, exclusions, AI models, grouping rules, thresholds, or prompts without creating extra saved profiles. Unchanged settings continue inheriting dynamically from the base profile.
+- **One-Time Session & Manual Scan Overrides**: In **Open Folder...** and **Run Manual Scan...**, use the quick controls or click **Customize All Rules & Prompts...** / **Customize for This Scan...** to override any profile setting for that scan only without altering any saved profile or monitored folder configuration.
+- **On-Demand Reprocessing**: In the Filing Queue context menu, **Reprocess ▶** lets you re-evaluate selected rows against the active profile, **Custom Rules & Prompts...** (one-off full overrides without creating a profile), or any other saved profile on the fly. The History context menu also includes **Reprocess with Custom Rules...**.
 
 ---
 
@@ -49,6 +57,7 @@ Choosing a preset in **Eligible file types** populates the extensions box for tr
 | **Code & Data** | `.cs`, `.py`, `.js`, `.ts`, `.jsx`, `.tsx`, `.java`, `.cpp`, `.c`, `.h`, `.go`, `.rs`, `.rb`, `.php`, `.html`, `.css`, `.json`, `.xml`, `.yaml`, `.yml`, `.toml`, `.sql`, `.sh`, `.ps1`, `.bat` |
 | **Spreadsheets** | `.xls`, `.xlsx`, `.xlsm`, `.csv`, `.tsv`, `.ods`, `.numbers` |
 | **Ebooks** | `.epub`, `.mobi`, `.azw`, `.azw3`, `.djvu`, `.cbz`, `.cbr`, `.pdf` |
+| **Installers & Programs** | `.exe`, `.msi`, `.msix`, `.msixbundle`, `.appx`, `.appxbundle`, `.msp`, `.mst`, `.cab`, `.inf`, `.reg`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.ahk`, `.jar`, `.com`, `.scr`, `.iso`, `.img`, `.zip`, `.7z`, `.rar`, `.tar`, `.gz`, `.tgz`, `.xz`, `.vsix`, `.whl`, `.apk`, `.xapk`, `.dmg`, `.pkg`, `.deb`, `.rpm`, `.appimage` |
 | **Custom extensions** | User-defined list separated by commas, semicolons, spaces, or newlines (leading `.` optional, e.g., `pdf, mp4, epub`). |
 
 ### Exclude Folders / Patterns (`ExcludedFoldersAndPatterns`)
@@ -78,9 +87,12 @@ Controlled per profile by three independent toggles:
      - **Word (`.docx`)**: XML text nodes from `word/document.xml`.
      - **Excel (`.xlsx`)**: Shared string table values from `xl/sharedStrings.xml`.
      - **PowerPoint (`.pptx`)**: Slide text nodes across `ppt/slides/slide*.xml`.
+     - **EPUB (`.epub`)**: OPF package metadata (`Title`, `Author`, `Subject`, `Publisher`, `Date`, `Language`, `Description`) via `META-INF/container.xml` and `.opf`.
      - **HTML (`.html`, `.htm`) & RTF (`.rtf`)**: Tag/control-word stripped plain text (reads up to 64 KB prefix).
-     - **Plain-Text, Email & Source Code**: `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`, `.xml`, `.yaml`, `.yml`, `.log`, `.ini`, `.cfg`, `.conf`, `.eml`, `.cs`, `.py`, `.js`, `.ts`, `.sql`, `.ps1`, `.bat`, `.sh`.
-   - Binary/media formats without an embedded text extractor (such as `.mp4`, `.jpg`, `.exe`, or `.zip`) gracefully report `No text content found` and rank using filename, metadata, and sibling cohort context.
+     - **Plain-Text, LaTeX/BibTeX, Scripts, Email & Source Code**: `.txt`, `.md`, `.markdown`, `.csv`, `.tsv`, `.json`, `.xml`, `.yaml`, `.yml`, `.toml`, `.log`, `.ini`, `.cfg`, `.conf`, `.css`, `.eml`, `.tex`, `.bib`, `.cs`, `.py`, `.js`, `.ts`, `.jsx`, `.tsx`, `.java`, `.cpp`, `.c`, `.h`, `.go`, `.rs`, `.rb`, `.php`, `.sql`, `.ps1`, `.bat`, `.cmd`, `.sh`, `.vbs`, `.ahk`, `.reg`, `.inf`.
+     - **Windows Executables (`.exe`, `.com`, `.scr`, `.dll`)**: Embedded PE version metadata via `FileVersionInfo` (`Product Name`, `File Description`, `Company`, `Product Version`, `File Version`, `Original Filename`, `Internal Name`, `Comments`, `Copyright`) without executing the file.
+     - **ZIP-Based Packages & Portable Archives (`.zip`, `.vsix`, `.msix`, `.appx`, `.jar`, `.whl`, `.apk`, `.xapk`)**: Central-directory listing of up to 40 entry paths without decompressing archive contents.
+   - Other binary/media formats without an embedded extractor (such as `.mp4`, `.jpg`, or `.7z`) gracefully report `No text content found` and rank using filename, metadata, and sibling cohort context.
 
 ### Candidate Destination Folder Inspection Boundary
 When discovering existing subfolders under a root folder (`DestinationScanner.DiscoverDestinationFolders`):
@@ -120,7 +132,7 @@ When **Suggest filenames** (`SuggestFilenames`, default `true`) is enabled:
 
 ## 5. Task Prompts & Reusable Prompt Library
 
-Each profile stores **four** distinct editable instruction blocks, each backed by its own category in the **Prompt Library** (`PromptLibrary` SQLite table):
+Each profile stores **four** distinct editable instruction blocks, each backed by its own category in the **Prompt Library** (`PromptLibrary` SQLite table). Built-in specialized profiles store their tailored prompts inline on the profile itself (so deleting a profile leaves no leftover library entries behind; click **Save to Library...** on any prompt card if you want to save a reusable template):
 
 | Editor Card | `PromptTaskType` | Built-In Seeded Library Template(s) | Purpose |
 | :--- | :--- | :--- | :--- |

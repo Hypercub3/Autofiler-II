@@ -29,8 +29,20 @@
                            RenderOptions.BitmapScalingMode="HighQuality" VerticalAlignment="Center" />
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Autofiler II" FontSize="17" FontWeight="Bold" />
-                        <TextBlock x:Name="ActiveProfileSummaryText" Text="Active Profile: General Filing • OpenAI / gpt-4o-mini"
-                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="ActiveProfileSummaryText" Text="Active Profile: General Filing • OpenAI / gpt-4o-mini"
+                                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" VerticalAlignment="Center" />
+                            <Button x:Name="CustomizeActiveProfileBtn" Content="Customize..."
+                                    Style="{StaticResource SecondaryButtonStyle}" Padding="7,2" FontSize="11"
+                                    Margin="8,0,0,0" VerticalAlignment="Center"
+                                    Click="CustomizeActiveProfileBtn_Click"
+                                    ToolTip="Enable custom rule, AI model, or prompt overrides on the active profile without creating a new profile" />
+                            <Button x:Name="ResetActiveOverridesBtn" Content="Reset"
+                                    Style="{StaticResource SecondaryButtonStyle}" Padding="7,2" FontSize="11"
+                                    Margin="4,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
+                                    Click="ResetActiveOverridesBtn_Click"
+                                    ToolTip="Clear custom overrides on the active profile and return to its saved settings" />
+                        </StackPanel>
                     </StackPanel>
                 </StackPanel>
 
@@ -392,7 +404,7 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Status" Binding="{Binding StateDisplay}" Width="85" />
                             <DataGridTextColumn Header="Folder Path" Binding="{Binding RootPath}" Width="*" />
-                            <DataGridTextColumn Header="Profile" Binding="{Binding ProfileName}" Width="155" />
+                            <DataGridTextColumn Header="Profile" Binding="{Binding ProfileName}" Width="195" />
                             <DataGridTextColumn Header="Filing Mode" Binding="{Binding AutoFileDisplay}" Width="210" />
                             <DataGridTextColumn Header="Monitoring Depth" Binding="{Binding MonitoringDepthDisplay}" Width="155" />
                             <DataGridTextColumn Header="Last Scan" Binding="{Binding LastScanDisplay}" Width="140" />
@@ -405,7 +417,8 @@
                             <WrapPanel VerticalAlignment="Center">
                                 <TextBlock Text="Edit Selected Folder:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
                                 <TextBlock Text="Profile:" VerticalAlignment="Center" Margin="0,0,6,0" />
-                                <ComboBox x:Name="EditMonProfileCombo" Width="170" DisplayMemberPath="Name" Margin="0,0,12,0" Padding="6,4" />
+                                <ComboBox x:Name="EditMonProfileCombo" Width="170" DisplayMemberPath="Name" Margin="0,0,12,0" Padding="6,4"
+                                          SelectionChanged="EditMonProfileCombo_SelectionChanged" />
                                 <TextBlock Text="Monitoring Depth:" VerticalAlignment="Center" Margin="0,0,6,0" />
                                 <ComboBox x:Name="EditMonDepthCombo" Width="165" Margin="0,0,6,0" Padding="6,4"
                                           SelectionChanged="EditMonDepthCombo_SelectionChanged">
@@ -417,6 +430,21 @@
                                          HorizontalContentAlignment="Center" Visibility="Collapsed" />
                                 <Button Content="Save Folder Settings" Style="{StaticResource PrimaryButtonStyle}"
                                         Click="SaveMonitoredEditBtn_Click" />
+                            </WrapPanel>
+
+                            <WrapPanel VerticalAlignment="Center" Margin="0,8,0,0">
+                                <TextBlock Text="Custom Overrides:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <Button x:Name="CustomizeMonOverridesBtn" Content="Customize Rules &amp; Prompts..."
+                                        Style="{StaticResource SecondaryButtonStyle}" Padding="9,3" FontSize="12" Margin="0,0,6,0"
+                                        Click="CustomizeMonOverridesBtn_Click"
+                                        ToolTip="Override rules, exclusions, AI model, or prompts for this monitored folder without creating a new profile" />
+                                <Button x:Name="ResetMonOverridesBtn" Content="Reset Overrides"
+                                        Style="{StaticResource SecondaryButtonStyle}" Padding="9,3" FontSize="12" Margin="0,0,10,0"
+                                        IsEnabled="False" Click="ResetMonOverridesBtn_Click"
+                                        ToolTip="Clear per-folder custom overrides and use the base profile settings" />
+                                <TextBlock x:Name="EditMonOverridesSummaryText" Text="Using base profile settings"
+                                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" VerticalAlignment="Center"
+                                           TextWrapping="Wrap" />
                             </WrapPanel>
 
                             <WrapPanel VerticalAlignment="Center" Margin="0,10,0,0">
@@ -488,6 +516,7 @@
                                     <MenuItem Header="Reveal in Explorer" Click="RevealSelectedHistoryFileBtn_Click" />
                                     <Separator />
                                     <MenuItem Header="Reprocess Selected" Click="ReprocessHistoryBtn_Click" />
+                                    <MenuItem Header="Reprocess with Custom Rules..." Click="ReprocessHistoryCustomBtn_Click" />
                                     <MenuItem Header="Move to Another Destination..." Click="MoveHistoryBtn_Click" />
                                     <MenuItem Header="Select Same Batch" Click="SelectHistoryBatchBtn_Click" />
                                     <MenuItem Header="Undo Selected..." Click="UndoHistoryBtn_Click" />
@@ -634,6 +663,7 @@
                                             <ComboBoxItem Content="Code &amp; Data" Tag="CodeAndData" />
                                             <ComboBoxItem Content="Spreadsheets" Tag="Spreadsheets" />
                                             <ComboBoxItem Content="Ebooks" Tag="Ebooks" />
+                                            <ComboBoxItem Content="Installers &amp; Programs" Tag="InstallersAndPrograms" />
                                             <ComboBoxItem Content="Custom extensions" Tag="Custom" />
                                         </ComboBox>
                                         <Grid Grid.Column="2">
@@ -956,6 +986,29 @@
                                 <CheckBox x:Name="ShowAutoFileNotificationsCheck"
                                           Content="Show Windows tray notifications when monitored folders auto-file arriving files"
                                           Checked="ShowAutoFileNotificationsCheck_Changed" Unchecked="ShowAutoFileNotificationsCheck_Changed" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Built-In Defaults -->
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="Built-In Defaults" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
+                                <TextBlock Text="Restore any deleted built-in profiles (8 defaults) or core Prompt Library templates (5 generic defaults). Custom profiles, custom Prompt Library templates, monitored folders, and history are never deleted."
+                                           Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <CheckBox x:Name="ResetModifiedDefaultsCheck"
+                                          Content="Also reset existing built-in profiles or core templates back to factory defaults (overwrites edits to built-in items only)"
+                                          Margin="0,0,0,10" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Content="Restore Default Profiles" Style="{StaticResource SecondaryButtonStyle}"
+                                            Margin="0,0,8,6" Click="RestoreDefaultProfilesBtn_Click" />
+                                    <Button Content="Restore Core Prompt Templates" Style="{StaticResource SecondaryButtonStyle}"
+                                            Margin="0,0,8,6" Click="RestoreCorePromptsBtn_Click" />
+                                    <Button Content="Restore Both" Style="{StaticResource PrimaryButtonStyle}"
+                                            Margin="0,0,0,6" Click="RestoreAllBuiltInDefaultsBtn_Click" />
+                                </WrapPanel>
+                                <TextBlock x:Name="BuiltInDefaultsStatusText"
+                                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
+                                           TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
 

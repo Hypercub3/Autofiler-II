@@ -71,6 +71,8 @@ public sealed class QueueItem
     public string? HistoryEntryId { get; set; }
     public string RootPath { get; set; } = string.Empty;
     public string ProfileId { get; set; } = string.Empty;
+    public ProfileOverride? ProfileOverride { get; set; }
+    public bool HasProfileOverrides => ProfileOverride?.HasOverrides == true;
 
     public string CurrentFullPath { get; set; } = string.Empty;
     public string CurrentFolderPath { get; set; } = string.Empty;

@@ -204,7 +204,7 @@ public sealed class QueueOrchestrator : IDisposable
         _monitor.ReloadAll();
     }
 
-    public FilingProfile GetActiveProfile()
+    public FilingProfile GetActiveBaseProfile()
     {
         var settings = _db.GetSettings();
         if (!string.IsNullOrWhiteSpace(settings.ActiveProfileId))
@@ -218,11 +218,71 @@ public sealed class QueueOrchestrator : IDisposable
         return profiles.FirstOrDefault() ?? new FilingProfile();
     }
 
+    public FilingProfile GetActiveProfile()
+    {
+        var baseProfile = GetActiveBaseProfile();
+        var activeOverride = GetActiveProfileOverride();
+        return activeOverride is { HasOverrides: true }
+            ? activeOverride.ApplyTo(baseProfile)
+            : baseProfile;
+    }
+
+    public ProfileOverride? GetActiveProfileOverride()
+    {
+        var ov = _db.GetSettings().ActiveProfileOverride;
+        return ov is { HasOverrides: true } ? ov : null;
+    }
+
+    public void SetActiveProfileOverride(ProfileOverride? profileOverride)
+    {
+        var settings = _db.GetSettings();
+        settings.ActiveProfileOverride = profileOverride is { HasOverrides: true } ? profileOverride.Clone() : null;
+        _db.SaveSettings(settings);
+    }
+
     public void SetActiveProfile(string profileId)
     {
         var settings = _db.GetSettings();
+        if (!string.Equals(settings.ActiveProfileId, profileId, StringComparison.Ordinal))
+            settings.ActiveProfileOverride = null;
         settings.ActiveProfileId = profileId;
         _db.SaveSettings(settings);
+    }
+
+    public FilingProfile ResolveProfileForMonitoredFolder(MonitoredFolder folder)
+    {
+        var baseProfile = _db.GetProfile(folder.ProfileId) ?? GetActiveBaseProfile();
+        return folder.ResolveEffectiveProfile(baseProfile);
+    }
+
+    public FilingProfile ResolveProfileForQueueItem(QueueItem item, FilingProfile? fallbackProfile = null)
+    {
+        var fallback = fallbackProfile ?? GetActiveProfile();
+        var baseProfile = !string.IsNullOrWhiteSpace(item.ProfileId)
+            ? _db.GetProfile(item.ProfileId)
+            : null;
+
+        if (baseProfile is not null)
+        {
+            return item.ProfileOverride is { HasOverrides: true } ov
+                ? ov.ApplyTo(baseProfile)
+                : baseProfile;
+        }
+
+        return item.ProfileOverride is { HasOverrides: true } fallbackOv
+            ? fallbackOv.ApplyTo(fallback)
+            : fallback;
+    }
+
+    private ProfileOverride? ComputeProfileOverrideSnapshot(FilingProfile effectiveProfile)
+    {
+        if (string.IsNullOrWhiteSpace(effectiveProfile.Id))
+            return null;
+
+        var savedBase = _db.GetProfile(effectiveProfile.Id);
+        return savedBase is not null
+            ? ProfileOverride.FromDiff(savedBase, effectiveProfile)
+            : null;
     }
 
     // --- One-Time Open Folder Session ---
@@ -273,6 +333,7 @@ public sealed class QueueOrchestrator : IDisposable
         bool autoFileEnabled = false,
         double autoFileMinScore = 0.75,
         bool autoFileRenameWithSuggestion = true,
+        ProfileOverride? profileOverride = null,
         CancellationToken ct = default)
     {
         var normRoot = AutofilerDatabase.NormalizePath(rootPath);
@@ -281,6 +342,7 @@ public sealed class QueueOrchestrator : IDisposable
 
         var folder = existing ?? new MonitoredFolder { RootPath = normRoot };
         folder.ProfileId = profileId;
+        folder.ProfileOverride = profileOverride is { HasOverrides: true } ? profileOverride.Clone() : null;
         folder.MonitoringDepthMode = monitorDepthMode;
         folder.MonitoringDepthLevels = Math.Max(0, monitorDepthLevels);
         folder.ReviewExistingOnSetup = reviewExistingFiles;
@@ -296,25 +358,26 @@ public sealed class QueueOrchestrator : IDisposable
         var queued = new List<QueueItem>();
         if (reviewExistingFiles)
         {
-            queued = await RunManualScanOnMonitoredFolderAsync(folder.Id, scanDepthMode, scanDepthLevels, ct);
+            queued = await RunManualScanOnMonitoredFolderAsync(folder.Id, scanDepthMode, scanDepthLevels, ct: ct);
         }
 
         return (folder, queued);
     }
 
     /// <summary>
-    /// Runs an on-demand scan at the chosen scan depth WITHOUT modifying the folder's monitoring depth.
+    /// Runs an on-demand scan at the chosen scan depth WITHOUT modifying the folder's monitoring depth or saved overrides.
     /// </summary>
     public async Task<List<QueueItem>> RunManualScanOnMonitoredFolderAsync(
         string monitoredFolderId,
         DepthMode scanDepthMode,
         int scanDepthLevels,
+        FilingProfile? profileOverride = null,
         CancellationToken ct = default)
     {
         var folder = _db.GetMonitoredFolder(monitoredFolderId)
             ?? throw new InvalidOperationException("Monitored folder not found.");
 
-        var profile = _db.GetProfile(folder.ProfileId) ?? GetActiveProfile();
+        var profile = profileOverride ?? ResolveProfileForMonitoredFolder(folder);
         var files = await Task.Run(
             () => _scanner.EnumerateEligibleFiles(folder.RootPath, scanDepthMode, scanDepthLevels, profile),
             ct);
@@ -349,6 +412,7 @@ public sealed class QueueOrchestrator : IDisposable
     public void UpdateMonitoredFolder(MonitoredFolder updated)
     {
         updated.AutoFileMinScore = Math.Clamp(updated.AutoFileMinScore, 0.50, 0.99);
+        updated.ProfileOverride = updated.ProfileOverride is { HasOverrides: true } ov ? ov.Clone() : null;
         _db.SaveMonitoredFolder(updated);
         _monitor.StartOrUpdateFolder(updated);
         MonitoredFoldersChanged?.Invoke(this, EventArgs.Empty);
@@ -431,7 +495,7 @@ public sealed class QueueOrchestrator : IDisposable
 
             var rootPath = matchedFolder?.RootPath ?? parentDir;
             var profile = matchedFolder is not null
-                ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile)
+                ? ResolveProfileForMonitoredFolder(matchedFolder)
                 : activeProfile;
 
             staged.Add(StageFileForAnalysis(
@@ -500,7 +564,7 @@ public sealed class QueueOrchestrator : IDisposable
 
                 var rootPath = matchedFolder?.RootPath ?? parentDir;
                 var profile = profileOverride
-                    ?? (matchedFolder is not null ? (_db.GetProfile(matchedFolder.ProfileId) ?? activeProfile) : activeProfile);
+                    ?? (matchedFolder is not null ? ResolveProfileForMonitoredFolder(matchedFolder) : activeProfile);
 
                 staged.Add(StageFileForAnalysis(
                     normPath,
@@ -1000,11 +1064,10 @@ public sealed class QueueOrchestrator : IDisposable
             if (groupItems.Count < 2)
                 continue;
 
-            var primaryProfileId = groupItems
-                .Select(i => i.ProfileId)
-                .FirstOrDefault(id => !string.IsNullOrWhiteSpace(id));
-            var profile = (!string.IsNullOrWhiteSpace(primaryProfileId) ? _db.GetProfile(primaryProfileId) : null)
-                ?? fallbackProfile;
+            var primaryItem = groupItems.FirstOrDefault(i => i.HasProfileOverrides)
+                ?? groupItems.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ProfileId))
+                ?? groupItems[0];
+            var profile = ResolveProfileForQueueItem(primaryItem, fallbackProfile);
 
             // Ensure new folder suggestions are allowed when user explicitly asks to consolidate proposed folders
             var effectiveProfile = profile.AllowNewFolderSuggestions
@@ -1324,6 +1387,7 @@ public sealed class QueueOrchestrator : IDisposable
                     continue;
 
                 item.ProfileId = activeProfile.Id;
+                item.ProfileOverride = ComputeProfileOverrideSnapshot(activeProfile);
                 if (!preserveManualDestination)
                 {
                     item.IsKeepInPlace = false;
@@ -1393,7 +1457,7 @@ public sealed class QueueOrchestrator : IDisposable
         var fallbackProfile = GetActiveProfile();
         var staged = incomplete.Select(item =>
         {
-            var profile = _db.GetProfile(item.ProfileId) ?? fallbackProfile;
+            var profile = ResolveProfileForQueueItem(item, fallbackProfile);
             bool preserveManual = item.IsManualDestinationSelection || item.IsKeepInPlace;
             return new StagedAnalysisEntry(item, profile, preserveManual);
         }).ToList();
@@ -1547,12 +1611,14 @@ public sealed class QueueOrchestrator : IDisposable
             if (existing is not null)
                 CancelItemAnalysis(existing.Id);
 
+            var overrideSnapshot = ComputeProfileOverrideSnapshot(profile);
             QueueItem item;
             bool preserveManual = false;
             if (existing is not null)
             {
                 item = existing;
                 item.ProfileId = profile.Id;
+                item.ProfileOverride = overrideSnapshot;
                 if (!string.IsNullOrWhiteSpace(historyEntryId))
                     item.HistoryEntryId = historyEntryId;
                 preserveManual = item.IsManualDestinationSelection || item.IsKeepInPlace;
@@ -1570,6 +1636,7 @@ public sealed class QueueOrchestrator : IDisposable
                     HistoryEntryId = historyEntryId,
                     RootPath = normRoot,
                     ProfileId = profile.Id,
+                    ProfileOverride = overrideSnapshot,
                     CurrentFullPath = normPath,
                     CurrentFolderPath = Path.GetDirectoryName(normPath) ?? string.Empty,
                     OriginalFileName = Path.GetFileName(normPath),
@@ -1653,7 +1720,8 @@ public sealed class QueueOrchestrator : IDisposable
                 _db.SaveQueueItem(working);
             }
 
-            var effectiveProfile = _db.GetProfile(working.ProfileId) ?? fallbackProfile;
+            // Preserve the exact staged profile (including any one-time, reprocess, active, or monitored-folder overrides)
+            var effectiveProfile = fallbackProfile;
             bool effectivePreserveManual = preserveManual || working.IsManualDestinationSelection || working.IsKeepInPlace;
             var batchContext = BuildBatchAnalysisContext(working, effectiveProfile, batchStaged);
 
@@ -1942,11 +2010,17 @@ public sealed class QueueOrchestrator : IDisposable
             .GroupBy(r => (NormRoot: AutofilerDatabase.NormalizePath(r.RootPath), r.ProfileId))
             .ToList();
 
+        var stagedProfileByItemId = staged
+            .GroupBy(s => s.Item.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Last().Profile, StringComparer.Ordinal);
+
         foreach (var grp in groups)
         {
             ct.ThrowIfCancellationRequested();
-            var profile = _db.GetProfile(grp.Key.ProfileId)
-                ?? staged.FirstOrDefault(s => string.Equals(s.Profile.Id, grp.Key.ProfileId, StringComparison.Ordinal))?.Profile
+            var profile = grp
+                .Select(r => stagedProfileByItemId.TryGetValue(r.Id, out var sp) ? sp : null)
+                .FirstOrDefault(p => p is not null)
+                ?? _db.GetProfile(grp.Key.ProfileId)
                 ?? GetActiveProfile();
 
             if (!profile.AllowNewFolderSuggestions || profile.NewFolderGroupingMode == NewFolderGroupingMode.Individual)
@@ -2253,7 +2327,7 @@ public sealed class QueueOrchestrator : IDisposable
             if (!File.Exists(e.FilePath))
                 return;
 
-            var initialProfile = _db.GetProfile(initialFolder.ProfileId) ?? GetActiveProfile();
+            var initialProfile = ResolveProfileForMonitoredFolder(initialFolder);
             if (!initialProfile.IsFileEligible(e.FilePath, initialFolder.RootPath))
                 return;
 
@@ -2315,7 +2389,7 @@ public sealed class QueueOrchestrator : IDisposable
             if (latestFolder is null || latestFolder.IsPaused)
                 return;
 
-            var profile = _db.GetProfile(latestFolder.ProfileId) ?? staged.Profile;
+            var profile = ResolveProfileForMonitoredFolder(latestFolder);
 
             if (latestFolder.AutoFileEnabled)
             {

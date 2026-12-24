@@ -171,7 +171,7 @@ flowchart TD
 | **`QueueItems`** | `Id` (`TEXT`) | `Id`, `CurrentFullPath`, `Status`, `Json`, `QueuedAt` | Active `QueueItem` plans, evidence summaries, and ranked destination/filename candidates. |
 | **`HistoryEntries`** | `Id` (`TEXT`) | `Id`, `OriginalFullPath`, `CurrentFullPath`, `Json`, `CreatedAt`, `UpdatedAt` | Full `HistoryEntry` audit records, batch IDs, candidate snapshots, and `MoveChain` history. |
 | **`Credentials`** | `Provider` (`TEXT`) | `Provider`, `EncryptedKey`, `UpdatedAt` | Base64-encoded DPAPI ciphertext blobs (standard mode) or `portable-v1:` Base64 payloads (portable mode) per `AiProviderType`. |
-| **`Settings`** | `Key` (`TEXT`) | `Key`, `Value` | `AppSettings` JSON (`ActiveProfileId`, tray/startup/notification flags, window geometry/splitters) plus one-time migration flags (`SeededRankingInstructionsDefault`, `SeededCohortRankPrompt`). |
+| **`Settings`** | `Key` (`TEXT`) | `Key`, `Value` | `AppSettings` JSON (`ActiveProfileId`, tray/startup/notification flags, window geometry/splitters) plus one-time migration flags (`SeededRankingInstructionsDefault`, `SeededCohortRankPrompt`, `SeededInstallersProfile`, `SeededExpandedBuiltInProfiles`). |
 
 ### API Key Security (`CredentialStore`)
 - **Standard Mode**: API keys are encrypted via `System.Security.Cryptography.ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser)` before writing to the `Credentials` table. Only the same Windows user account on the same Windows machine can decrypt stored keys; copying a standard `autofiler.db` to another machine or account renders DPAPI credentials unreadable (`GetApiKey` safely returns `null`).

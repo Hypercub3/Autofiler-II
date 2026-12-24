@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Open Folder"
         Icon="pack://application:,,,/Assets/autofiler.ico"
-        Width="600"
+        Width="620"
         SizeToContent="Height"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
@@ -29,10 +29,10 @@
             </StackPanel>
         </Border>
 
-        <!-- Profile & Session Overrides -->
+        <!-- Profile & Custom Overrides -->
         <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
             <StackPanel>
-                <Grid Margin="0,0,0,8">
+                <Grid Margin="0,0,0,6">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -45,8 +45,8 @@
                 <TextBlock x:Name="AiConfigText" Text="AI: OpenAI / gpt-4o-mini" Foreground="{StaticResource InfoBrush}"
                            FontSize="12" Margin="0,0,0,10" />
 
-                <WrapPanel x:Name="SessionAdjustmentsPanel" Orientation="Vertical">
-                    <TextBlock Text="Session settings (from selected profile):" FontWeight="SemiBold" FontSize="12"
+                <StackPanel x:Name="SessionAdjustmentsPanel" Margin="0,0,0,8">
+                    <TextBlock Text="Quick session overrides (does not modify the saved profile):" FontWeight="SemiBold" FontSize="12"
                                Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
                     <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
@@ -66,17 +66,44 @@
                             <ComboBoxItem Content="Code &amp; Data" Tag="CodeAndData" />
                             <ComboBoxItem Content="Spreadsheets" Tag="Spreadsheets" />
                             <ComboBoxItem Content="Ebooks" Tag="Ebooks" />
+                            <ComboBoxItem Content="Installers &amp; Programs" Tag="InstallersAndPrograms" />
                             <ComboBoxItem Content="Custom extensions" Tag="Custom" />
                         </ComboBox>
                         <TextBox x:Name="CustomExtBox" Grid.Column="3" Padding="6,3" VerticalContentAlignment="Center"
                                  TextChanged="CustomExtBox_TextChanged"
                                  ToolTip="Comma-separated extensions (e.g. .pdf, .mp4). Editing switches to Custom extensions for this session." />
                     </Grid>
-                    <CheckBox x:Name="AnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,2" />
-                    <CheckBox x:Name="DeeperDestinationsCheck" Content="Allow deeper subfolders as destinations" Margin="0,2" />
-                    <CheckBox x:Name="AllowNewFoldersCheck" Content="Allow suggesting new folders" Margin="0,2" />
-                    <CheckBox x:Name="SuggestFilenamesCheck" Content="Suggest filenames" Margin="0,2" />
-                </WrapPanel>
+                    <CheckBox x:Name="AnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,2"
+                              Checked="InlineOption_Changed" Unchecked="InlineOption_Changed" />
+                    <CheckBox x:Name="DeeperDestinationsCheck" Content="Allow deeper subfolders as destinations" Margin="0,2"
+                              Checked="InlineOption_Changed" Unchecked="InlineOption_Changed" />
+                    <CheckBox x:Name="AllowNewFoldersCheck" Content="Allow suggesting new folders" Margin="0,2"
+                              Checked="InlineOption_Changed" Unchecked="InlineOption_Changed" />
+                    <CheckBox x:Name="SuggestFilenamesCheck" Content="Suggest filenames" Margin="0,2"
+                              Checked="InlineOption_Changed" Unchecked="InlineOption_Changed" />
+                </StackPanel>
+
+                <!-- Full Custom Overrides Bar (available in all modes) -->
+                <Border x:Name="CustomOverridesBar" Background="{StaticResource SurfaceAltBrush}"
+                        BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1" CornerRadius="6" Padding="10,8">
+                    <DockPanel LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                            <Button x:Name="CustomizeOverridesBtn" Content="Customize All Rules &amp; Prompts..."
+                                    Style="{StaticResource SecondaryButtonStyle}" Padding="10,4" FontSize="12"
+                                    Click="CustomizeOverridesBtn_Click"
+                                    ToolTip="Override exclusions, AI model, evidence toggles, grouping mode, thresholds, and prompts without creating a new profile" />
+                            <Button x:Name="ResetOverridesBtn" Content="Reset"
+                                    Style="{StaticResource SecondaryButtonStyle}" Padding="8,4" FontSize="12" Margin="6,0,0,0"
+                                    Visibility="Collapsed" Click="ResetOverridesBtn_Click"
+                                    ToolTip="Clear custom overrides and use the base profile settings" />
+                        </StackPanel>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="OverrideStatusLabel" Text="Custom overrides" FontWeight="SemiBold" FontSize="12" />
+                            <TextBlock x:Name="OverrideSummaryText" Text="Using base profile settings"
+                                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
             </StackPanel>
         </Border>
 

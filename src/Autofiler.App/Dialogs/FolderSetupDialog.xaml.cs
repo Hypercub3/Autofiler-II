@@ -2,7 +2,9 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Autofiler.Core.Models;
+using Autofiler.Core.Services;
 using WinForms = System.Windows.Forms;
+using WpfBrush = System.Windows.Media.Brush;
 
 namespace Autofiler.App.Dialogs;
 
@@ -16,11 +18,14 @@ public enum FolderDialogMode
 public partial class FolderSetupDialog : Window
 {
     private readonly FolderDialogMode _mode;
+    private readonly QueueOrchestrator _orchestrator;
     private readonly List<FilingProfile> _profiles;
+    private ProfileOverride? _profileOverride;
     private bool _suppressEvents;
 
     public string SelectedFolderPath => FolderPathBox.Text.Trim();
     public FilingProfile EffectiveProfile { get; private set; } = new();
+    public ProfileOverride? SelectedProfileOverride => _profileOverride is { HasOverrides: true } ? _profileOverride.Clone() : null;
     public string SelectedProfileId => (ProfileCombo.SelectedItem as FilingProfile)?.Id ?? EffectiveProfile.Id;
     public DepthMode ScanDepthMode => GetDepthMode(ScanDepthCombo);
     public int ScanDepthLevels => ParseInt(ScanLevelsBox.Text, 1);
@@ -33,14 +38,19 @@ public partial class FolderSetupDialog : Window
 
     public FolderSetupDialog(
         FolderDialogMode mode,
+        QueueOrchestrator orchestrator,
         List<FilingProfile> profiles,
         string activeProfileId,
-        string? fixedFolderPath = null)
+        string? fixedFolderPath = null,
+        ProfileOverride? initialOverride = null)
     {
         InitializeComponent();
         _mode = mode;
+        _orchestrator = orchestrator;
         _profiles = profiles;
+        _profileOverride = initialOverride is { HasOverrides: true } ? initialOverride.Clone() : null;
 
+        _suppressEvents = true;
         ProfileCombo.ItemsSource = _profiles;
         var initialProfile = _profiles.FirstOrDefault(p => p.Id == activeProfileId) ?? _profiles.FirstOrDefault();
         if (initialProfile is not null)
@@ -48,33 +58,40 @@ public partial class FolderSetupDialog : Window
 
         ScanDepthCombo.SelectedIndex = 0; // Root only
         MonitorDepthCombo.SelectedIndex = 0; // Root only
+        _suppressEvents = false;
 
         switch (_mode)
         {
             case FolderDialogMode.OneTimeOpen:
                 Title = "Open Folder";
                 HeaderTitle.Text = "Open Folder (One-Time Cleanup)";
-                HeaderSubtitle.Text = "Select a folder, choose or adjust a profile for this session, pick a scan depth, and click Scan folder. This folder will not be added to monitored folders.";
+                HeaderSubtitle.Text = "Select a folder, choose or customize a profile for this session, pick a scan depth, and click Scan folder. This folder will not be added to monitored folders.";
                 MonitorOptionsCard.Visibility = Visibility.Collapsed;
+                OverrideStatusLabel.Text = "Full session overrides";
+                CustomizeOverridesBtn.Content = "Customize All Rules & Prompts...";
                 ConfirmBtn.Content = "Scan folder";
                 break;
 
             case FolderDialogMode.MonitorFolder:
                 Title = "Monitor Folder";
                 HeaderTitle.Text = "Monitor Folder";
-                HeaderSubtitle.Text = "Remember this folder across launches with its assigned profile and monitoring depth. Click Scan folder to begin.";
+                HeaderSubtitle.Text = "Remember this folder across launches with its assigned profile (plus optional per-folder custom overrides) and monitoring depth.";
                 MonitorOptionsCard.Visibility = Visibility.Visible;
                 SessionAdjustmentsPanel.Visibility = Visibility.Collapsed;
+                OverrideStatusLabel.Text = "Per-folder custom overrides (optional)";
+                CustomizeOverridesBtn.Content = "Customize Rules & Prompts...";
                 ConfirmBtn.Content = "Scan folder";
                 break;
 
             case FolderDialogMode.ManualScan:
                 Title = "Manual Scan";
                 HeaderTitle.Text = "Run On-Demand Scan";
-                HeaderSubtitle.Text = "Scan existing files at any depth. Your configured monitoring depth will remain unchanged.";
+                HeaderSubtitle.Text = "Scan existing files at any depth. Your configured monitoring depth and saved folder overrides will remain unchanged.";
                 MonitorOptionsCard.Visibility = Visibility.Collapsed;
                 SessionAdjustmentsPanel.Visibility = Visibility.Collapsed;
                 ProfileCombo.IsEnabled = false;
+                OverrideStatusLabel.Text = "Scan overrides (one-time)";
+                CustomizeOverridesBtn.Content = "Customize for This Scan...";
                 if (!string.IsNullOrWhiteSpace(fixedFolderPath))
                 {
                     FolderPathBox.Text = fixedFolderPath;
@@ -84,6 +101,85 @@ public partial class FolderSetupDialog : Window
                 ConfirmBtn.Content = "Scan folder";
                 break;
         }
+
+        SyncUiFromCurrentEffectiveProfile();
+    }
+
+    private FilingProfile GetBaseProfile()
+        => ProfileCombo.SelectedItem as FilingProfile ?? _profiles.First();
+
+    private FilingProfile GetCurrentEffectiveProfile()
+    {
+        var baseProfile = GetBaseProfile();
+        return _profileOverride is { HasOverrides: true }
+            ? _profileOverride.ApplyTo(baseProfile)
+            : baseProfile.Clone();
+    }
+
+    private void SyncUiFromCurrentEffectiveProfile()
+    {
+        var effective = GetCurrentEffectiveProfile();
+
+        AiConfigText.Text = $"AI: {effective.AiProvider} / {effective.AiModel}";
+
+        _suppressEvents = true;
+        try
+        {
+            SelectFileTypePreset(effective.FileTypePreset);
+            CustomExtBox.Text = FilingProfile.FormatExtensionsForPreset(effective.FileTypePreset, effective.CustomAllowedExtensions);
+
+            AnalyzeContentsCheck.IsChecked = effective.AnalyzeFileContents;
+            DeeperDestinationsCheck.IsChecked = effective.AllowDeeperSubfoldersAsDestinations;
+            AllowNewFoldersCheck.IsChecked = effective.AllowNewFolderSuggestions;
+            SuggestFilenamesCheck.IsChecked = effective.SuggestFilenames;
+        }
+        finally
+        {
+            _suppressEvents = false;
+        }
+
+        RefreshOverrideSummaryUi();
+    }
+
+    private void RefreshOverrideSummaryUi()
+    {
+        if (_profileOverride is { HasOverrides: true })
+        {
+            OverrideSummaryText.Text = _profileOverride.GetSummaryText(maxVisibleNames: 4);
+            OverrideSummaryText.Foreground = (WpfBrush)FindResource("PrimaryBrush");
+            OverrideSummaryText.ToolTip = string.Join(", ", _profileOverride.GetOverriddenSettingNames());
+            ResetOverridesBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            OverrideSummaryText.Text = "Using base profile settings (no overrides)";
+            OverrideSummaryText.Foreground = (WpfBrush)FindResource("TextSecondaryBrush");
+            OverrideSummaryText.ToolTip = null;
+            ResetOverridesBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void SyncInlineSessionControlsIntoOverride()
+    {
+        if (_mode != FolderDialogMode.OneTimeOpen)
+            return;
+
+        var baseProfile = GetBaseProfile();
+        var effective = GetCurrentEffectiveProfile();
+
+        var selectedPreset = GetSelectedFileTypePreset();
+        var extText = CustomExtBox.Text.Trim();
+        effective.FileTypePreset = selectedPreset;
+        if (selectedPreset == FileTypePreset.Custom || !string.IsNullOrWhiteSpace(extText))
+            effective.CustomAllowedExtensions = extText;
+
+        effective.AnalyzeFileContents = AnalyzeContentsCheck.IsChecked == true;
+        effective.AllowDeeperSubfoldersAsDestinations = DeeperDestinationsCheck.IsChecked == true;
+        effective.AllowNewFolderSuggestions = AllowNewFoldersCheck.IsChecked == true;
+        effective.SuggestFilenames = SuggestFilenamesCheck.IsChecked == true;
+
+        _profileOverride = ProfileOverride.FromDiff(baseProfile, effective);
+        RefreshOverrideSummaryUi();
     }
 
     private void BrowseFolderBtn_Click(object sender, RoutedEventArgs e)
@@ -103,20 +199,13 @@ public partial class FolderSetupDialog : Window
 
     private void ProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ProfileCombo.SelectedItem is not FilingProfile profile)
+        if (_suppressEvents) return;
+        if (ProfileCombo.SelectedItem is not FilingProfile)
             return;
 
-        AiConfigText.Text = $"AI: {profile.AiProvider} / {profile.AiModel}";
-
-        _suppressEvents = true;
-        SelectFileTypePreset(profile.FileTypePreset);
-        CustomExtBox.Text = FilingProfile.FormatExtensionsForPreset(profile.FileTypePreset, profile.CustomAllowedExtensions);
-        _suppressEvents = false;
-
-        AnalyzeContentsCheck.IsChecked = profile.AnalyzeFileContents;
-        DeeperDestinationsCheck.IsChecked = profile.AllowDeeperSubfoldersAsDestinations;
-        AllowNewFoldersCheck.IsChecked = profile.AllowNewFolderSuggestions;
-        SuggestFilenamesCheck.IsChecked = profile.SuggestFilenames;
+        // Switching base profile starts fresh against that profile
+        _profileOverride = null;
+        SyncUiFromCurrentEffectiveProfile();
     }
 
     private void FileTypeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -135,6 +224,8 @@ public partial class FolderSetupDialog : Window
         {
             _suppressEvents = false;
         }
+
+        SyncInlineSessionControlsIntoOverride();
     }
 
     private void CustomExtBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -149,6 +240,60 @@ public partial class FolderSetupDialog : Window
             SelectFileTypePreset(FileTypePreset.Custom);
             _suppressEvents = false;
         }
+
+        SyncInlineSessionControlsIntoOverride();
+    }
+
+    private void InlineOption_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        SyncInlineSessionControlsIntoOverride();
+    }
+
+    private void CustomizeOverridesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_mode == FolderDialogMode.OneTimeOpen)
+            SyncInlineSessionControlsIntoOverride();
+
+        var baseProfile = GetBaseProfile();
+        var (title, subtitle, confirmText) = _mode switch
+        {
+            FolderDialogMode.OneTimeOpen => (
+                "Custom Overrides — One-Time Folder Scan",
+                "Customize any rules, exclusions, AI model, thresholds, or prompts for this one-time scan without creating a new profile.",
+                "Apply for Scan"),
+            FolderDialogMode.MonitorFolder => (
+                "Custom Overrides — Monitored Folder",
+                "Configure per-folder overrides on top of the selected base profile. Unchanged settings continue inheriting from the base profile.",
+                "Apply to Folder"),
+            _ => (
+                "Custom Overrides — Manual Scan",
+                "Temporarily override rules, exclusions, AI model, or prompts for this manual scan without modifying the monitored folder or any profile.",
+                "Apply for Scan")
+        };
+
+        var dlg = new ProfileOverrideDialog(
+            _orchestrator,
+            baseProfile,
+            _profileOverride,
+            title: title,
+            subtitle: subtitle,
+            confirmButtonText: confirmText)
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() == true)
+        {
+            _profileOverride = dlg.ResultOverride;
+            SyncUiFromCurrentEffectiveProfile();
+        }
+    }
+
+    private void ResetOverridesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _profileOverride = null;
+        SyncUiFromCurrentEffectiveProfile();
     }
 
     private FileTypePreset GetSelectedFileTypePreset()
@@ -217,7 +362,6 @@ public partial class FolderSetupDialog : Window
             return;
         }
 
-        var baseProfile = ProfileCombo.SelectedItem as FilingProfile ?? _profiles.First();
         if (_mode == FolderDialogMode.OneTimeOpen)
         {
             var selectedPreset = GetSelectedFileTypePreset();
@@ -231,22 +375,10 @@ public partial class FolderSetupDialog : Window
                 return;
             }
 
-            // Clone so one-time session adjustments do not overwrite the saved profile
-            var sessionProfile = baseProfile.Clone();
-            sessionProfile.FileTypePreset = selectedPreset;
-            if (!string.IsNullOrWhiteSpace(extText))
-                sessionProfile.CustomAllowedExtensions = extText;
-            sessionProfile.AnalyzeFileContents = AnalyzeContentsCheck.IsChecked == true;
-            sessionProfile.AllowDeeperSubfoldersAsDestinations = DeeperDestinationsCheck.IsChecked == true;
-            sessionProfile.AllowNewFolderSuggestions = AllowNewFoldersCheck.IsChecked == true;
-            sessionProfile.SuggestFilenames = SuggestFilenamesCheck.IsChecked == true;
-            EffectiveProfile = sessionProfile;
-        }
-        else
-        {
-            EffectiveProfile = baseProfile;
+            SyncInlineSessionControlsIntoOverride();
         }
 
+        EffectiveProfile = GetCurrentEffectiveProfile();
         DialogResult = true;
     }
 

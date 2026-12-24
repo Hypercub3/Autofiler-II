@@ -404,6 +404,18 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.True(ebookProfile.IsFileEligible(@"C:\books\novel.epub"));
         Assert.False(ebookProfile.IsFileEligible(@"C:\books\song.wav"));
 
+        var installersProfile = new FilingProfile { FileTypePreset = FileTypePreset.InstallersAndPrograms };
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\Everything-1.4.1.1030.x64-Setup.exe"));
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\gh_2.83.1_windows_amd64.msi"));
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\ShareX-portable.zip"));
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\tweak.reg"));
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\macro.ahk"));
+        Assert.True(installersProfile.IsFileEligible(@"C:\downloads\plugin.vsix"));
+        Assert.False(installersProfile.IsFileEligible(@"C:\downloads\bookmarks.html"));
+        Assert.False(installersProfile.IsFileEligible(@"C:\downloads\manual.pdf"));
+        Assert.Contains(".exe", FilingProfile.FormatExtensionsForPreset(FileTypePreset.InstallersAndPrograms));
+        Assert.Contains(".msi", FilingProfile.FormatExtensionsForPreset(FileTypePreset.InstallersAndPrograms));
+
         var customProfile = new FilingProfile
         {
             FileTypePreset = FileTypePreset.Custom,
@@ -2278,6 +2290,389 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.Equal(
             "\"C:\\Apps\\AutofilerII.exe\" --data-dir \"D:\\Data\" --organize \"%1\"",
             ExplorerContextMenuService.BuildOrganizeCommand(@"C:\Apps\AutofilerII.exe", "--data-dir \"D:\\Data\""));
+    }
+
+    [Fact]
+    public void InstallersProfileAndPrompts_SeedOnFreshAndExistingDb_AndRespectDeletion()
+    {
+        var dbPath = Path.Combine(_tempRoot, "installers_seed.db");
+        using (var db = new AutofilerDatabase(dbPath))
+        {
+            var profile = db.GetProfile("default-installers");
+            Assert.NotNull(profile);
+            Assert.Equal("Installers & Programs", profile!.Name);
+            Assert.Equal(FileTypePreset.InstallersAndPrograms, profile.FileTypePreset);
+            Assert.Equal(NewFolderGroupingMode.Consolidated, profile.NewFolderGroupingMode);
+            Assert.Equal(DefaultPrompts.InstallersRankingInstructions, profile.CustomInstructions);
+            Assert.Equal(DefaultPrompts.UnderstandInstallers, profile.UnderstandFilePrompt);
+            Assert.Equal(DefaultPrompts.RankInstallersDestinations, profile.RankDestinationsPrompt);
+            Assert.Equal(DefaultPrompts.SuggestInstallerFilenames, profile.SuggestFilenamesPrompt);
+            Assert.Null(profile.CustomInstructionsLibraryPromptId);
+            Assert.Null(profile.UnderstandFileLibraryPromptId);
+            Assert.Null(profile.RankDestinationsLibraryPromptId);
+            Assert.Null(profile.SuggestFilenamesLibraryPromptId);
+
+            // Profile-specific templates are not pre-seeded into the shared Prompt Library
+            Assert.Null(db.GetPromptTemplate("builtin-understand-installers"));
+            Assert.Null(db.GetPromptTemplate("builtin-rank-installers"));
+            Assert.Null(db.GetPromptTemplate("builtin-filename-installers"));
+            Assert.Null(db.GetPromptTemplate("builtin-ranking-instructions-installers"));
+
+            // Delete profile and verify it stays deleted on reopen
+            db.DeleteProfile("default-installers");
+            Assert.Null(db.GetProfile("default-installers"));
+        }
+
+        using (var reopened = new AutofilerDatabase(dbPath))
+        {
+            Assert.Null(reopened.GetProfile("default-installers"));
+        }
+
+        // Simulate an existing DB upgrading from before SeededInstallersProfile existed:
+        // it should inherit the active profile's AI provider and model.
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+        {
+            conn.Open();
+            using var delFlag = conn.CreateCommand();
+            delFlag.CommandText = "DELETE FROM Settings WHERE Key = 'SeededInstallersProfile'";
+            delFlag.ExecuteNonQuery();
+        }
+        using (var db = new AutofilerDatabase(dbPath))
+        {
+            // First configure active profile to Google / gemini-2.5-flash, clear flag, then reopen
+            var general = db.GetProfile("default-general")!;
+            general.AiProvider = AiProviderType.Google;
+            general.AiModel = "gemini-2.5-flash";
+            db.SaveProfile(general);
+            db.DeleteProfile("default-installers");
+        }
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+        {
+            conn.Open();
+            using var delFlag = conn.CreateCommand();
+            delFlag.CommandText = "DELETE FROM Settings WHERE Key = 'SeededInstallersProfile'";
+            delFlag.ExecuteNonQuery();
+        }
+        using (var upgraded = new AutofilerDatabase(dbPath))
+        {
+            var seeded = upgraded.GetProfile("default-installers");
+            Assert.NotNull(seeded);
+            Assert.Equal(AiProviderType.Google, seeded!.AiProvider);
+            Assert.Equal("gemini-2.5-flash", seeded.AiModel);
+        }
+    }
+
+    [Fact]
+    public void FileContentExtractor_ExtractsExecutableMetadataAndZipEntries_AndSanitizerPreservesVersions()
+    {
+        var extractor = new FileContentExtractor();
+
+        // Real .NET assembly on disk has PE version metadata (Autofiler.Core.dll)
+        var coreAssemblyPath = typeof(FileContentExtractor).Assembly.Location;
+        Assert.True(File.Exists(coreAssemblyPath));
+        var peEvidence = extractor.Extract(coreAssemblyPath, analyzeContents: true);
+        Assert.True(peEvidence.ContentExtractionSucceeded);
+        Assert.Contains("Executable metadata:", peEvidence.ExtractedText);
+        Assert.Contains("Autofiler", peEvidence.ExtractedText, StringComparison.OrdinalIgnoreCase);
+
+        // Synthetic portable program ZIP archive lists entries without decompressing
+        var zipPath = Path.Combine(_tempRoot, "ShareX-16.1.0-portable.zip");
+        using (var fs = File.Create(zipPath))
+        using (var archive = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (archive.CreateEntry("ShareX/ShareX.exe").Open()) { }
+            using (archive.CreateEntry("ShareX/README.txt").Open()) { }
+        }
+        var zipEvidence = extractor.Extract(zipPath, analyzeContents: true);
+        Assert.True(zipEvidence.ContentExtractionSucceeded);
+        Assert.Contains("Archive contents", zipEvidence.ExtractedText);
+        Assert.Contains("ShareX/ShareX.exe", zipEvidence.ExtractedText);
+
+        // Sanitizer preserves trailing numeric version segments when extension is omitted or included
+        Assert.Equal(
+            "Everything 1.4.1.1030 (x64 Setup).exe",
+            FilenameSanitizer.SanitizeSuggestedFileName("Everything 1.4.1.1030 (x64 Setup).exe", "Everything-1.4.1.1030.x64-Setup.exe"));
+        Assert.Equal(
+            "Everything 1.4.1.1030.exe",
+            FilenameSanitizer.SanitizeSuggestedFileName("Everything 1.4.1.1030", "Everything-1.4.1.1030.x64-Setup.exe"));
+    }
+
+    [Fact]
+    public void ExpandedBuiltInProfiles_SeedOnFreshAndExistingDb_AndRespectDeletion()
+    {
+        var dbPath = Path.Combine(_tempRoot, "expanded_profiles_seed.db");
+        using (var db = new AutofilerDatabase(dbPath))
+        {
+            // All 8 built-in profiles are present on a fresh DB, with General Filing still active
+            Assert.Equal("default-general", db.GetSettings().ActiveProfileId);
+
+            var downloads = db.GetProfile("default-downloads");
+            Assert.NotNull(downloads);
+            Assert.Equal("Downloads Triage", downloads!.Name);
+            Assert.Equal(FileTypePreset.AllFiles, downloads.FileTypePreset);
+            Assert.Equal(NewFolderGroupingMode.Consolidated, downloads.NewFolderGroupingMode);
+            Assert.True(downloads.AllowNewFolderSuggestions);
+            Assert.True(downloads.SuggestFilenames);
+            Assert.Equal(DefaultPrompts.DownloadsRankingInstructions, downloads.CustomInstructions);
+            Assert.Equal(DefaultPrompts.UnderstandDownloads, downloads.UnderstandFilePrompt);
+            Assert.Equal(DefaultPrompts.RankDownloadsDestinations, downloads.RankDestinationsPrompt);
+            Assert.Equal(DefaultPrompts.SuggestDownloadsFilenames, downloads.SuggestFilenamesPrompt);
+            Assert.Null(downloads.CustomInstructionsLibraryPromptId);
+            Assert.Null(downloads.UnderstandFileLibraryPromptId);
+            Assert.Null(downloads.RankDestinationsLibraryPromptId);
+            Assert.Null(downloads.SuggestFilenamesLibraryPromptId);
+
+            var existingOnly = db.GetProfile("default-existing-only");
+            Assert.NotNull(existingOnly);
+            Assert.Equal("Existing Folders Only", existingOnly!.Name);
+            Assert.Equal(FileTypePreset.AllFiles, existingOnly.FileTypePreset);
+            Assert.False(existingOnly.AllowNewFolderSuggestions);
+            Assert.False(existingOnly.SuggestFilenames);
+            Assert.Equal(DefaultPrompts.ExistingOnlyRankingInstructions, existingOnly.CustomInstructions);
+            Assert.Equal(DefaultPrompts.RankExistingOnlyDestinations, existingOnly.RankDestinationsPrompt);
+            Assert.Null(existingOnly.CustomInstructionsLibraryPromptId);
+            Assert.Null(existingOnly.RankDestinationsLibraryPromptId);
+
+            var ebooks = db.GetProfile("default-ebooks");
+            Assert.NotNull(ebooks);
+            Assert.Equal("Ebooks & Reference Library", ebooks!.Name);
+            Assert.Equal(FileTypePreset.Ebooks, ebooks.FileTypePreset);
+            Assert.True(ebooks.IsFileEligible(@"C:\books\dune.epub"));
+            Assert.True(ebooks.IsFileEligible(@"C:\books\manual.pdf"));
+            Assert.False(ebooks.IsFileEligible(@"C:\books\installer.exe"));
+            Assert.Equal(DefaultPrompts.EbooksRankingInstructions, ebooks.CustomInstructions);
+            Assert.Equal(DefaultPrompts.UnderstandEbooks, ebooks.UnderstandFilePrompt);
+            Assert.Equal(DefaultPrompts.RankEbooksDestinations, ebooks.RankDestinationsPrompt);
+            Assert.Equal(DefaultPrompts.SuggestEbooksFilenames, ebooks.SuggestFilenamesPrompt);
+            Assert.Null(ebooks.CustomInstructionsLibraryPromptId);
+            Assert.Null(ebooks.UnderstandFileLibraryPromptId);
+            Assert.Null(ebooks.RankDestinationsLibraryPromptId);
+            Assert.Null(ebooks.SuggestFilenamesLibraryPromptId);
+
+            var code = db.GetProfile("default-code-scripts");
+            Assert.NotNull(code);
+            Assert.Equal("Code, Scripts & Configs", code!.Name);
+            Assert.Equal(FileTypePreset.CodeAndData, code.FileTypePreset);
+            Assert.False(code.SuggestFilenames);
+            Assert.True(code.IsFileEligible(@"C:\scripts\deploy.ps1", @"C:\scripts"));
+            Assert.False(code.IsFileEligible(@"C:\scripts\node_modules\pkg\index.js", @"C:\scripts"));
+            Assert.False(code.IsFileEligible(@"C:\scripts\bin\Debug\app.cs", @"C:\scripts"));
+            Assert.Equal(DefaultPrompts.CodeRankingInstructions, code.CustomInstructions);
+            Assert.Equal(DefaultPrompts.UnderstandCode, code.UnderstandFilePrompt);
+            Assert.Equal(DefaultPrompts.RankCodeDestinations, code.RankDestinationsPrompt);
+            Assert.Null(code.CustomInstructionsLibraryPromptId);
+            Assert.Null(code.UnderstandFileLibraryPromptId);
+            Assert.Null(code.RankDestinationsLibraryPromptId);
+
+            var research = db.GetProfile("default-research-papers");
+            Assert.NotNull(research);
+            Assert.Equal("Academic & Research Papers", research!.Name);
+            Assert.Equal(FileTypePreset.Custom, research.FileTypePreset);
+            Assert.True(research.IsFileEligible(@"C:\papers\2401.12345.pdf"));
+            Assert.True(research.IsFileEligible(@"C:\papers\manuscript.tex"));
+            Assert.True(research.IsFileEligible(@"C:\papers\references.bib"));
+            Assert.False(research.IsFileEligible(@"C:\papers\video.mp4"));
+            Assert.Equal(DefaultPrompts.ResearchRankingInstructions, research.CustomInstructions);
+            Assert.Equal(DefaultPrompts.UnderstandResearch, research.UnderstandFilePrompt);
+            Assert.Equal(DefaultPrompts.RankResearchDestinations, research.RankDestinationsPrompt);
+            Assert.Equal(DefaultPrompts.SuggestResearchFilenames, research.SuggestFilenamesPrompt);
+            Assert.Null(research.CustomInstructionsLibraryPromptId);
+            Assert.Null(research.UnderstandFileLibraryPromptId);
+            Assert.Null(research.RankDestinationsLibraryPromptId);
+            Assert.Null(research.SuggestFilenamesLibraryPromptId);
+
+            // Prompt Library remains clean with only the 5 core generic baseline templates
+            var promptIds = db.GetPromptTemplates().Select(p => p.Id).OrderBy(id => id).ToList();
+            Assert.Equal(
+                new[]
+                {
+                    "builtin-filename-default",
+                    "builtin-rank-cohort-consolidated",
+                    "builtin-rank-default",
+                    "builtin-ranking-instructions-default",
+                    "builtin-understand-default"
+                },
+                promptIds);
+
+            // Deleting a newly seeded profile stays deleted on reopen
+            db.DeleteProfile("default-ebooks");
+            Assert.Null(db.GetProfile("default-ebooks"));
+        }
+
+        using (var reopened = new AutofilerDatabase(dbPath))
+        {
+            Assert.Null(reopened.GetProfile("default-ebooks"));
+        }
+
+        // Simulate upgrading an existing DB whose active profile uses Anthropic
+        using (var db = new AutofilerDatabase(dbPath))
+        {
+            var general = db.GetProfile("default-general")!;
+            general.AiProvider = AiProviderType.Anthropic;
+            general.AiModel = "claude-sonnet-4-20250514";
+            db.SaveProfile(general);
+            db.DeleteProfile("default-downloads");
+            db.DeleteProfile("default-research-papers");
+        }
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+        {
+            conn.Open();
+            using var delFlag = conn.CreateCommand();
+            delFlag.CommandText = "DELETE FROM Settings WHERE Key = 'SeededExpandedBuiltInProfiles'";
+            delFlag.ExecuteNonQuery();
+        }
+        using (var upgraded = new AutofilerDatabase(dbPath))
+        {
+            foreach (var id in new[] { "default-downloads", "default-ebooks", "default-research-papers" })
+            {
+                var seeded = upgraded.GetProfile(id);
+                Assert.NotNull(seeded);
+                Assert.Equal(AiProviderType.Anthropic, seeded!.AiProvider);
+                Assert.Equal("claude-sonnet-4-20250514", seeded.AiModel);
+            }
+        }
+    }
+
+    [Fact]
+    public void FileContentExtractor_ExtractsEpubMetadata_AndLatexBibtexAndCodeText()
+    {
+        var extractor = new FileContentExtractor();
+
+        // Synthetic EPUB with META-INF/container.xml and OEBPS/content.opf
+        var epubPath = Path.Combine(_tempRoot, "cryptic_book_8391.epub");
+        using (var fs = File.Create(epubPath))
+        using (var archive = new System.IO.Compression.ZipArchive(fs, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            using (var w = new StreamWriter(archive.CreateEntry("META-INF/container.xml").Open()))
+            {
+                w.Write(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles>
+                        <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+                      </rootfiles>
+                    </container>
+                    """);
+            }
+            using (var w = new StreamWriter(archive.CreateEntry("OEBPS/content.opf").Open()))
+            {
+                w.Write(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                        <dc:title>Information Theory, Inference, and Learning Algorithms</dc:title>
+                        <dc:creator>David J. C. MacKay</dc:creator>
+                        <dc:subject>Information Theory</dc:subject>
+                        <dc:subject>Machine Learning</dc:subject>
+                        <dc:publisher>Cambridge University Press</dc:publisher>
+                        <dc:date>2003</dc:date>
+                      </metadata>
+                    </package>
+                    """);
+            }
+        }
+
+        var epubEvidence = extractor.Extract(epubPath, analyzeContents: true);
+        Assert.True(epubEvidence.ContentExtractionSucceeded);
+        Assert.Contains("EPUB metadata:", epubEvidence.ExtractedText);
+        Assert.Contains("Information Theory, Inference, and Learning Algorithms", epubEvidence.ExtractedText);
+        Assert.Contains("David J. C. MacKay", epubEvidence.ExtractedText);
+        Assert.Contains("Cambridge University Press", epubEvidence.ExtractedText);
+        Assert.Contains("2003", epubEvidence.ExtractedText);
+
+        // LaTeX and BibTeX plain-text extraction
+        var texPath = Path.Combine(_tempRoot, "paper.tex");
+        File.WriteAllText(texPath, @"\title{Spectral Entropy Bounds} \author{A. Researcher}");
+        var texEvidence = extractor.Extract(texPath, analyzeContents: true);
+        Assert.True(texEvidence.ContentExtractionSucceeded);
+        Assert.Contains("Spectral Entropy Bounds", texEvidence.ExtractedText);
+
+        var bibPath = Path.Combine(_tempRoot, "refs.bib");
+        File.WriteAllText(bibPath, "@article{shannon1948, title={A Mathematical Theory of Communication}, year={1948}}");
+        var bibEvidence = extractor.Extract(bibPath, analyzeContents: true);
+        Assert.True(bibEvidence.ContentExtractionSucceeded);
+        Assert.Contains("A Mathematical Theory of Communication", bibEvidence.ExtractedText);
+    }
+
+    [Fact]
+    public void RestoreBuiltInDefaults_RestoresMissingOrResetsBuiltIns_WithoutTouchingCustomItems()
+    {
+        var dbPath = Path.Combine(_tempRoot, "restore_defaults.db");
+        using var db = new AutofilerDatabase(dbPath);
+
+        // Configure active profile AI provider/model, customize a built-in profile, add a custom profile, and delete two built-ins
+        var general = db.GetProfile("default-general")!;
+        general.AiProvider = AiProviderType.Google;
+        general.AiModel = "gemini-2.5-flash";
+        general.CustomInstructions = "My customized general instructions.";
+        db.SaveProfile(general);
+
+        var customProfile = new FilingProfile
+        {
+            Id = "user-custom-1",
+            Name = "My Custom Profile",
+            CustomInstructions = "Custom user rules."
+        };
+        db.SaveProfile(customProfile);
+
+        db.DeleteProfile("default-ebooks");
+        db.DeleteProfile("default-installers");
+
+        // 1. Restore missing profiles only -> brings back deleted built-ins inheriting active AI config, leaves edited general & custom intact
+        var missingOnly = db.RestoreDefaultProfiles(resetExistingBuiltIns: false);
+        Assert.Equal(2, missingOnly.RestoredCount);
+        Assert.Equal(0, missingOnly.ResetCount);
+        Assert.Equal(6, missingOnly.UnchangedCount);
+
+        var restoredEbooks = db.GetProfile("default-ebooks");
+        Assert.NotNull(restoredEbooks);
+        Assert.Equal(AiProviderType.Google, restoredEbooks!.AiProvider);
+        Assert.Equal("gemini-2.5-flash", restoredEbooks.AiModel);
+        Assert.Equal("My customized general instructions.", db.GetProfile("default-general")!.CustomInstructions);
+        Assert.Equal("Custom user rules.", db.GetProfile("user-custom-1")!.CustomInstructions);
+
+        // 2. Reset existing built-in profiles -> resets modified general back to factory text while keeping its AI provider/model and leaving custom profile untouched
+        db.DeleteProfile("default-downloads");
+        var resetAll = db.RestoreDefaultProfiles(resetExistingBuiltIns: true);
+        Assert.Equal(1, resetAll.RestoredCount);
+        Assert.Equal(7, resetAll.ResetCount);
+        Assert.Equal(0, resetAll.UnchangedCount);
+
+        var resetGeneral = db.GetProfile("default-general")!;
+        Assert.Equal(DefaultPrompts.RankingInstructions, resetGeneral.CustomInstructions);
+        Assert.Equal(AiProviderType.Google, resetGeneral.AiProvider);
+        Assert.Equal("gemini-2.5-flash", resetGeneral.AiModel);
+        Assert.Equal("Custom user rules.", db.GetProfile("user-custom-1")!.CustomInstructions);
+
+        // 3. Core Prompt Library templates: delete 2, edit 1, add 1 custom template
+        var customPrompt = new PromptTemplate
+        {
+            Id = "user-prompt-1",
+            Name = "My Custom Prompt",
+            TaskType = PromptTaskType.UnderstandFile,
+            Body = "Custom understanding body."
+        };
+        db.SavePromptTemplate(customPrompt);
+        db.UpdatePromptTemplateBody("builtin-understand-default", "Modified standard understanding.");
+        db.DeletePromptTemplate("builtin-rank-default");
+        db.DeletePromptTemplate("builtin-filename-default");
+
+        var missingPrompts = db.RestoreCorePromptTemplates(resetExistingBuiltIns: false);
+        Assert.Equal(2, missingPrompts.RestoredCount);
+        Assert.Equal(0, missingPrompts.ResetCount);
+        Assert.Equal(3, missingPrompts.UnchangedCount);
+        Assert.Equal("Modified standard understanding.", db.GetPromptTemplate("builtin-understand-default")!.Body);
+        Assert.Equal(DefaultPrompts.RankDestinations, db.GetPromptTemplate("builtin-rank-default")!.Body);
+        Assert.Equal("Custom understanding body.", db.GetPromptTemplate("user-prompt-1")!.Body);
+
+        var resetPrompts = db.RestoreCorePromptTemplates(resetExistingBuiltIns: true);
+        Assert.Equal(0, resetPrompts.RestoredCount);
+        Assert.Equal(5, resetPrompts.ResetCount);
+        Assert.Equal(0, resetPrompts.UnchangedCount);
+        Assert.Equal(DefaultPrompts.UnderstandFile, db.GetPromptTemplate("builtin-understand-default")!.Body);
+        Assert.Equal("Custom understanding body.", db.GetPromptTemplate("user-prompt-1")!.Body);
     }
 
     private sealed class CohortAwareMockAiClient : IAiProviderClient

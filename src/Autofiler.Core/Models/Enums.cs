@@ -26,7 +26,8 @@ public enum FileTypePreset
     Archives = 6,
     CodeAndData = 7,
     Spreadsheets = 8,
-    Ebooks = 9
+    Ebooks = 9,
+    InstallersAndPrograms = 10
 }
 
 public enum PromptTaskType

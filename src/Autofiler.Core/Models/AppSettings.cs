@@ -7,6 +7,7 @@ public sealed class AppSettings
     public const int MaxAllowedCandidateFoldersForAi = 5000;
 
     public string? ActiveProfileId { get; set; }
+    public ProfileOverride? ActiveProfileOverride { get; set; }
     public bool MinimizeToTrayOnClose { get; set; } = true;
     public bool ExplorerContextMenuEnabled { get; set; }
     public bool StartWithWindows { get; set; }

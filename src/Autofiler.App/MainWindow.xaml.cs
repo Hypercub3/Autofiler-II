@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private string? _selectedHistoryId;
     private string? _selectedProfileId;
     private string? _selectedMonitoredId;
+    private ProfileOverride? _editingMonitoredOverride;
     private bool _suppressEvents;
     private List<string> _allModelsForProvider = new();
     private ListCollectionView? _modelsView;
@@ -524,9 +525,60 @@ public partial class MainWindow : Window
     private void RefreshHeaderSummary()
     {
         var active = _orchestrator.GetActiveProfile();
+        var activeOverride = _orchestrator.GetActiveProfileOverride();
         bool hasKey = _orchestrator.Credentials.HasApiKey(active.AiProvider);
         var modeNote = hasKey ? "API key configured" : "Local evidence engine (no API key)";
-        ActiveProfileSummaryText.Text = $"Active Profile: {active.Name}  •  AI: {active.AiProvider} / {active.AiModel} ({modeNote})";
+
+        if (activeOverride is { HasOverrides: true })
+        {
+            int count = activeOverride.OverrideCount;
+            string customLabel = count == 1 ? "Custom: 1 override" : $"Custom: {count} overrides";
+            ActiveProfileSummaryText.Text = $"Active Profile: {active.Name} ({customLabel})  •  AI: {active.AiProvider} / {active.AiModel} ({modeNote})";
+            ActiveProfileSummaryText.ToolTip = $"Active profile custom overrides: {string.Join(", ", activeOverride.GetOverriddenSettingNames())}";
+            ResetActiveOverridesBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ActiveProfileSummaryText.Text = $"Active Profile: {active.Name}  •  AI: {active.AiProvider} / {active.AiModel} ({modeNote})";
+            ActiveProfileSummaryText.ToolTip = null;
+            ResetActiveOverridesBtn.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void CustomizeActiveProfileBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var baseProfile = _orchestrator.GetActiveBaseProfile();
+        var currentOverride = _orchestrator.GetActiveProfileOverride();
+
+        var dlg = new ProfileOverrideDialog(
+            _orchestrator,
+            baseProfile,
+            currentOverride,
+            title: "Custom Overrides — Active Profile",
+            subtitle: "Enable custom rules, exclusions, AI model, thresholds, or prompts for the active profile without modifying it or creating a new profile.",
+            confirmButtonText: "Apply Active Overrides")
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        _orchestrator.SetActiveProfileOverride(dlg.ResultOverride);
+        RefreshHeaderSummary();
+
+        if (dlg.ResultOverride is { HasOverrides: true } ov)
+            SetStatus($"Enabled active profile custom overrides on \"{baseProfile.Name}\" ({ov.GetSummaryText()}).");
+        else
+            SetStatus($"Cleared custom overrides; active profile \"{baseProfile.Name}\" is using its saved settings.");
+    }
+
+    private void ResetActiveOverridesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var baseProfile = _orchestrator.GetActiveBaseProfile();
+        _orchestrator.SetActiveProfileOverride(null);
+        RefreshHeaderSummary();
+        SetStatus($"Cleared active profile overrides. Using saved settings for \"{baseProfile.Name}\".");
     }
 
     // ==================== TAB 1: FILING QUEUE ====================
@@ -993,9 +1045,14 @@ public partial class MainWindow : Window
     {
         QueueCtxReprocessMenu.Items.Clear();
 
+        var activeOverride = _orchestrator.GetActiveProfileOverride();
+        var activeLabel = activeOverride is { HasOverrides: true }
+            ? $"Active Profile ({activeProfile.Name} • Custom)"
+            : $"Active Profile ({activeProfile.Name})";
+
         var activeItem = new MenuItem
         {
-            Header = EscapeMenuHeader($"Active Profile ({activeProfile.Name})"),
+            Header = EscapeMenuHeader(activeLabel),
             FontWeight = FontWeights.SemiBold,
             ToolTip = $"Re-analyze using \"{activeProfile.Name}\" ({activeProfile.AiProvider} / {activeProfile.AiModel}) while preserving manual destination selections"
         };
@@ -1011,6 +1068,14 @@ public partial class MainWindow : Window
         };
         resetItem.Click += QueueCtxResetAndReprocess_Click;
         QueueCtxReprocessMenu.Items.Add(resetItem);
+
+        var customItem = new MenuItem
+        {
+            Header = "Custom Rules & Prompts...",
+            ToolTip = "Temporarily override any profile rules, AI model, or prompts for this reprocess without creating a new profile"
+        };
+        customItem.Click += QueueCtxReprocessCustom_Click;
+        QueueCtxReprocessMenu.Items.Add(customItem);
 
         var otherProfiles = _orchestrator.Database.GetProfiles()
             .Where(p => !string.Equals(p.Id, activeProfile.Id, StringComparison.Ordinal))
@@ -1304,8 +1369,16 @@ public partial class MainWindow : Window
     private async void OpenFolderBtn_Click(object sender, RoutedEventArgs e)
     {
         var profiles = _orchestrator.Database.GetProfiles();
-        var active = _orchestrator.GetActiveProfile();
-        var dlg = new FolderSetupDialog(FolderDialogMode.OneTimeOpen, profiles, active.Id) { Owner = this };
+        var activeBase = _orchestrator.GetActiveBaseProfile();
+        var activeOverride = _orchestrator.GetActiveProfileOverride();
+        var dlg = new FolderSetupDialog(
+            FolderDialogMode.OneTimeOpen,
+            _orchestrator,
+            profiles,
+            activeBase.Id,
+            fixedFolderPath: null,
+            initialOverride: activeOverride)
+        { Owner = this };
 
         if (dlg.ShowDialog() != true)
             return;
@@ -1332,8 +1405,13 @@ public partial class MainWindow : Window
     private async void MonitorFolderBtn_Click(object sender, RoutedEventArgs e)
     {
         var profiles = _orchestrator.Database.GetProfiles();
-        var active = _orchestrator.GetActiveProfile();
-        var dlg = new FolderSetupDialog(FolderDialogMode.MonitorFolder, profiles, active.Id) { Owner = this };
+        var activeBase = _orchestrator.GetActiveBaseProfile();
+        var dlg = new FolderSetupDialog(
+            FolderDialogMode.MonitorFolder,
+            _orchestrator,
+            profiles,
+            activeBase.Id)
+        { Owner = this };
 
         if (dlg.ShowDialog() != true)
             return;
@@ -1354,19 +1432,23 @@ public partial class MainWindow : Window
                 dlg.ScanDepthLevels,
                 dlg.AutoFileEnabled,
                 dlg.AutoFileMinScore,
-                dlg.AutoFileRenameWithSuggestion);
+                dlg.AutoFileRenameWithSuggestion,
+                dlg.SelectedProfileOverride);
 
             var modeSuffix = folder.AutoFileEnabled
                 ? $" • {folder.AutoFileDisplay}"
                 : string.Empty;
+            var overrideSuffix = folder.HasProfileOverrides
+                ? $" • Custom ({folder.ProfileOverride!.OverrideCount} override(s))"
+                : string.Empty;
 
             if (dlg.ReviewExistingFiles)
             {
-                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}). Queued {queued.Count} existing file(s) for review.");
+                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}{overrideSuffix}). Queued {queued.Count} existing file(s) for review.");
             }
             else
             {
-                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}) for future arrivals.");
+                SetStatus($"Monitoring {folder.RootPath} ({folder.MonitoringDepthDisplay}{modeSuffix}{overrideSuffix}) for future arrivals.");
             }
         }
         catch (Exception ex)
@@ -1816,6 +1898,38 @@ public partial class MainWindow : Window
         await ReprocessSelectedWithProfileAsync(active, preserveManualDestination: false);
     }
 
+    private async void QueueCtxReprocessCustom_Click(object sender, RoutedEventArgs e)
+    {
+        var selectedRows = GetSelectedQueueRows();
+        if (selectedRows.Count == 0) return;
+
+        var baseProfile = _orchestrator.GetActiveBaseProfile();
+        var initialOverride = selectedRows.Count == 1 && selectedRows[0].Item.HasProfileOverrides
+            ? selectedRows[0].Item.ProfileOverride
+            : _orchestrator.GetActiveProfileOverride();
+
+        var dlg = new ProfileOverrideDialog(
+            _orchestrator,
+            baseProfile,
+            initialOverride,
+            title: selectedRows.Count == 1
+                ? "Reprocess with Custom Configuration"
+                : $"Reprocess {selectedRows.Count} Items with Custom Configuration",
+            subtitle: "Customize any rules, exclusions, AI model, or prompts for this reprocess without creating or modifying a profile.",
+            confirmButtonText: "Reprocess Now",
+            showResetDecisionsOption: true)
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        await ReprocessSelectedWithProfileAsync(
+            dlg.EffectiveProfile,
+            preserveManualDestination: !dlg.ResetManualDecisions);
+    }
+
     private async Task ReprocessSelectedWithProfileAsync(FilingProfile profile, bool preserveManualDestination)
     {
         var selected = GetSelectedQueueRows().Select(r => r.Id).ToList();
@@ -1841,9 +1955,12 @@ public partial class MainWindow : Window
     private async void RetrySelectedAnalysisBtn_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(_selectedQueueItemId)) return;
-        var active = _orchestrator.GetActiveProfile();
+        var item = _orchestrator.GetQueueItem(_selectedQueueItemId);
+        var profile = item is not null
+            ? _orchestrator.ResolveProfileForQueueItem(item, _orchestrator.GetActiveProfile())
+            : _orchestrator.GetActiveProfile();
         SetStatus("Reprocessing selected file...");
-        await _orchestrator.ReprocessQueueItemsAsync(new[] { _selectedQueueItemId }, active);
+        await _orchestrator.ReprocessQueueItemsAsync(new[] { _selectedQueueItemId }, profile);
         SetStatus("Reprocessing complete.");
     }
 
@@ -1889,6 +2006,8 @@ public partial class MainWindow : Window
         if (folder is null)
         {
             MonitoredEditCard.IsEnabled = false;
+            _editingMonitoredOverride = null;
+            UpdateMonitoredOverrideSummaryUi(hasUnsavedOverrideChanges: false);
             return;
         }
 
@@ -1898,6 +2017,7 @@ public partial class MainWindow : Window
             MonitoredEditCard.IsEnabled = true;
             var profiles = EditMonProfileCombo.ItemsSource as List<FilingProfile>;
             EditMonProfileCombo.SelectedItem = profiles?.FirstOrDefault(p => p.Id == folder.ProfileId);
+            _editingMonitoredOverride = folder.ProfileOverride is { HasOverrides: true } ov ? ov.Clone() : null;
 
             EditMonDepthCombo.SelectedIndex = folder.MonitoringDepthMode switch
             {
@@ -1917,11 +2037,77 @@ public partial class MainWindow : Window
             EditMonAutoFileScoreText.Text = $"{pct}%";
             EditMonAutoFileRenameCheck.IsChecked = folder.AutoFileRenameWithSuggestion;
             EditMonAutoFileOptionsPanel.IsEnabled = folder.AutoFileEnabled;
+            UpdateMonitoredOverrideSummaryUi(hasUnsavedOverrideChanges: false);
         }
         finally
         {
             _suppressEvents = false;
         }
+    }
+
+    private void UpdateMonitoredOverrideSummaryUi(bool hasUnsavedOverrideChanges)
+    {
+        if (EditMonOverridesSummaryText is null || ResetMonOverridesBtn is null)
+            return;
+
+        if (_editingMonitoredOverride is { HasOverrides: true })
+        {
+            var summary = _editingMonitoredOverride.GetSummaryText(maxVisibleNames: 4);
+            EditMonOverridesSummaryText.Text = hasUnsavedOverrideChanges
+                ? $"{summary} (click Save Folder Settings to apply)"
+                : summary;
+            EditMonOverridesSummaryText.Foreground = (WpfBrush)FindResource("PrimaryBrush");
+            EditMonOverridesSummaryText.ToolTip = string.Join(", ", _editingMonitoredOverride.GetOverriddenSettingNames());
+            ResetMonOverridesBtn.IsEnabled = true;
+        }
+        else
+        {
+            EditMonOverridesSummaryText.Text = hasUnsavedOverrideChanges
+                ? "Overrides cleared (click Save Folder Settings to apply)"
+                : "Using base profile settings";
+            EditMonOverridesSummaryText.Foreground = (WpfBrush)FindResource("TextSecondaryBrush");
+            EditMonOverridesSummaryText.ToolTip = null;
+            ResetMonOverridesBtn.IsEnabled = false;
+        }
+    }
+
+    private void EditMonProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if (_editingMonitoredOverride is { HasOverrides: true })
+        {
+            _editingMonitoredOverride = null;
+            UpdateMonitoredOverrideSummaryUi(hasUnsavedOverrideChanges: true);
+        }
+    }
+
+    private void CustomizeMonOverridesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_selectedMonitoredId)) return;
+        var baseProfile = EditMonProfileCombo.SelectedItem as FilingProfile ?? _orchestrator.GetActiveBaseProfile();
+
+        var dlg = new ProfileOverrideDialog(
+            _orchestrator,
+            baseProfile,
+            _editingMonitoredOverride,
+            title: "Custom Overrides — Monitored Folder",
+            subtitle: "Customize rules, exclusions, AI model, thresholds, or prompts for this monitored folder without creating a new profile.",
+            confirmButtonText: "Apply Overrides")
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        _editingMonitoredOverride = dlg.ResultOverride;
+        UpdateMonitoredOverrideSummaryUi(hasUnsavedOverrideChanges: true);
+    }
+
+    private void ResetMonOverridesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _editingMonitoredOverride = null;
+        UpdateMonitoredOverrideSummaryUi(hasUnsavedOverrideChanges: true);
     }
 
     private void EditMonDepthCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1951,6 +2137,8 @@ public partial class MainWindow : Window
         if (EditMonProfileCombo.SelectedItem is FilingProfile prof)
             folder.ProfileId = prof.Id;
 
+        folder.ProfileOverride = _editingMonitoredOverride is { HasOverrides: true } ov ? ov.Clone() : null;
+
         folder.MonitoringDepthMode = EditMonDepthCombo.SelectedIndex switch
         {
             1 => DepthMode.UpToLevels,
@@ -1965,7 +2153,10 @@ public partial class MainWindow : Window
         folder.AutoFileRenameWithSuggestion = EditMonAutoFileRenameCheck.IsChecked == true;
 
         _orchestrator.UpdateMonitoredFolder(folder);
-        SetStatus($"Updated monitoring settings for {folder.RootPath} ({folder.MonitoringDepthDisplay} • {folder.AutoFileDisplay}).");
+        var overrideNote = folder.HasProfileOverrides
+            ? $" • Custom ({folder.ProfileOverride!.OverrideCount} override(s))"
+            : string.Empty;
+        SetStatus($"Updated monitoring settings for {folder.RootPath} ({folder.MonitoringDepthDisplay} • {folder.AutoFileDisplay}{overrideNote}).");
     }
 
     private void TogglePauseMonitoredBtn_Click(object sender, RoutedEventArgs e)
@@ -1996,7 +2187,13 @@ public partial class MainWindow : Window
     {
         if (MonitoredGrid.SelectedItem is not MonitoredRowVm row) return;
         var profiles = _orchestrator.Database.GetProfiles();
-        var dlg = new FolderSetupDialog(FolderDialogMode.ManualScan, profiles, row.Folder.ProfileId, row.RootPath)
+        var dlg = new FolderSetupDialog(
+            FolderDialogMode.ManualScan,
+            _orchestrator,
+            profiles,
+            row.Folder.ProfileId,
+            row.RootPath,
+            row.Folder.ProfileOverride)
         { Owner = this };
 
         if (dlg.ShowDialog() != true)
@@ -2005,7 +2202,10 @@ public partial class MainWindow : Window
         SelectQueueTab();
         SetStatus($"Running manual scan on {row.RootPath} ({dlg.ScanDepthMode.ToDisplayString(dlg.ScanDepthLevels)})...");
         var queued = await _orchestrator.RunManualScanOnMonitoredFolderAsync(
-            row.Id, dlg.ScanDepthMode, dlg.ScanDepthLevels);
+            row.Id,
+            dlg.ScanDepthMode,
+            dlg.ScanDepthLevels,
+            dlg.EffectiveProfile);
 
         SetStatus($"Manual scan queued {queued.Count} file(s). Monitoring depth remains {row.Folder.MonitoringDepthDisplay}.");
     }
@@ -2172,6 +2372,33 @@ public partial class MainWindow : Window
         SelectQueueTab();
         SetStatus($"Reprocessing {selected.Count} history entry(ies) with profile \"{active.Name}\"...");
         var queued = await _orchestrator.ReprocessHistoryEntriesAsync(selected, active);
+        SetStatus($"Brought {queued.Count} file(s) into the Filing Queue for fresh review. Files remain in place until you click File.");
+    }
+
+    private async void ReprocessHistoryCustomBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = HistoryGrid.SelectedItems.Cast<HistoryEntry>().Select(h => h.Id).ToList();
+        if (selected.Count == 0) return;
+
+        var baseProfile = _orchestrator.GetActiveBaseProfile();
+        var initialOverride = _orchestrator.GetActiveProfileOverride();
+        var dlg = new ProfileOverrideDialog(
+            _orchestrator,
+            baseProfile,
+            initialOverride,
+            title: "Reprocess History with Custom Configuration",
+            subtitle: "Customize any rules, exclusions, AI model, or prompts for reprocessing these history items without creating a new profile.",
+            confirmButtonText: "Reprocess Now")
+        {
+            Owner = this
+        };
+
+        if (dlg.ShowDialog() != true)
+            return;
+
+        SelectQueueTab();
+        SetStatus($"Reprocessing {selected.Count} history entry(ies) with custom configuration based on \"{baseProfile.Name}\"...");
+        var queued = await _orchestrator.ReprocessHistoryEntriesAsync(selected, dlg.EffectiveProfile);
         SetStatus($"Brought {queued.Count} file(s) into the Filing Queue for fresh review. Files remain in place until you click File.");
     }
 
@@ -3318,6 +3545,115 @@ public partial class MainWindow : Window
             : "Disabled auto-file tray notifications.");
     }
 
+    private void RestoreDefaultProfilesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool resetExisting = ResetModifiedDefaultsCheck.IsChecked == true;
+        if (resetExisting)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                "Restore any missing built-in profiles and reset modified built-in profiles back to their factory rules and prompts?\n\n" +
+                "Existing built-in profiles will keep their configured AI provider and model. Custom profiles, monitored folders, history, and Prompt Library entries will not be affected.",
+                "Reset Built-In Profiles",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        var result = _orchestrator.Database.RestoreDefaultProfiles(resetExisting);
+        if (resetExisting)
+            ResetModifiedDefaultsCheck.IsChecked = false;
+
+        RefreshProfilesAndLibrary();
+        RefreshHeaderSummary();
+        RefreshMonitoredFolders();
+
+        var summary = FormatRestoreSummary("built-in profile", result);
+        ShowBuiltInDefaultsStatus(summary);
+        SetStatus(summary);
+    }
+
+    private void RestoreCorePromptsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool resetExisting = ResetModifiedDefaultsCheck.IsChecked == true;
+        if (resetExisting)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                "Restore any missing core Prompt Library templates and reset modified core templates back to their factory text?\n\n" +
+                "Custom Prompt Library templates and existing profiles will not be affected.",
+                "Reset Core Prompt Templates",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        var result = _orchestrator.Database.RestoreCorePromptTemplates(resetExisting);
+        if (resetExisting)
+            ResetModifiedDefaultsCheck.IsChecked = false;
+
+        RefreshPromptLibraryControls();
+
+        var summary = FormatRestoreSummary("core Prompt Library template", result);
+        ShowBuiltInDefaultsStatus(summary);
+        SetStatus(summary);
+    }
+
+    private void RestoreAllBuiltInDefaultsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        bool resetExisting = ResetModifiedDefaultsCheck.IsChecked == true;
+        if (resetExisting)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                this,
+                "Restore all missing built-in profiles and core Prompt Library templates, and reset any modified built-in items back to factory defaults?\n\n" +
+                "Existing built-in profiles will keep their configured AI provider and model. Custom profiles, custom Prompt Library templates, monitored folders, and history will not be affected.",
+                "Reset All Built-In Defaults",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes)
+                return;
+        }
+
+        var profilesResult = _orchestrator.Database.RestoreDefaultProfiles(resetExisting);
+        var promptsResult = _orchestrator.Database.RestoreCorePromptTemplates(resetExisting);
+        if (resetExisting)
+            ResetModifiedDefaultsCheck.IsChecked = false;
+
+        RefreshProfilesAndLibrary();
+        RefreshHeaderSummary();
+        RefreshMonitoredFolders();
+
+        var summary = $"{FormatRestoreSummary("built-in profile", profilesResult)} {FormatRestoreSummary("core Prompt Library template", promptsResult)}";
+        ShowBuiltInDefaultsStatus(summary);
+        SetStatus(summary);
+    }
+
+    private void ShowBuiltInDefaultsStatus(string message)
+    {
+        BuiltInDefaultsStatusText.Text = message;
+        BuiltInDefaultsStatusText.Visibility = Visibility.Visible;
+    }
+
+    private static string FormatRestoreSummary(string singularLabel, RestoreDefaultsResult result)
+    {
+        string Plural(int n) => n == 1 ? singularLabel : singularLabel + "s";
+
+        if (result.RestoredCount == 0 && result.ResetCount == 0)
+            return $"All {result.UnchangedCount} {Plural(result.UnchangedCount)} are already present.";
+
+        var parts = new List<string>();
+        if (result.RestoredCount > 0)
+            parts.Add($"restored {result.RestoredCount} missing");
+        if (result.ResetCount > 0)
+            parts.Add($"reset {result.ResetCount} existing");
+
+        var tail = result.UnchangedCount > 0 ? $" ({result.UnchangedCount} unchanged)" : string.Empty;
+        return $"{char.ToUpperInvariant(parts[0][0])}{parts[0][1..]}{(parts.Count > 1 ? " and " + parts[1] : "")} {Plural(result.RestoredCount + result.ResetCount)}{tail}.";
+    }
+
     private void OpenDataFolderBtn_Click(object sender, RoutedEventArgs e)
     {
         var dataDir = Path.GetDirectoryName(_orchestrator.Database.DatabasePath);
@@ -3467,7 +3803,9 @@ public partial class MainWindow : Window
         public MonitoredRowVm(MonitoredFolder folder, string profileName)
         {
             Folder = folder;
-            ProfileName = profileName;
+            ProfileName = folder.HasProfileOverrides
+                ? $"{profileName} (Custom: {folder.ProfileOverride!.OverrideCount})"
+                : profileName;
         }
     }
 }

@@ -9,7 +9,7 @@ This guide covers every screen, workflow, dialog, safety rule, and keyboard shor
 The Autofiler II window is divided into three persistent regions:
 
 1. **Top Header Bar**:
-   - Displays the application icon, title, and a live summary of the active profile (`Active Profile: <Name> • <Provider> / <Model>`).
+   - Displays the application icon, title, and a live summary of the active profile (`Active Profile: <Name> • <Provider> / <Model>`, plus `(Custom: N override(s))` when active overrides are enabled), along with **Customize...** and **Reset** buttons to enable or clear full custom profile overrides without modifying saved profiles or creating a new profile.
    - Provides two global entry buttons on the right:
      - **Open Folder...** — starts a one-time review session without adding the folder to persistent monitoring.
      - **Monitor Folder...** — adds or updates a continuously watched folder persisted across restarts.
@@ -161,7 +161,7 @@ Autofiler II strictly separates **where files are picked up** from **where files
   - **Pause All** / **Resume All** — pause or resume all watched folders at once (also available from the system tray icon).
   - **Run Manual Scan...** — scan existing files in the selected monitored folder at any one-time scan depth; all discovered files go to the **Filing Queue** for review.
   - **Remove** — stop watching the selected folder and remove it from the monitored list (queued items, history, and files on disk remain untouched).
-- **Inline Edit Card**: Select any row in the Monitored Folders grid to change its **Profile**, **Monitoring Depth**, or **Auto-file** settings and click **Save Folder Settings**.
+- **Inline Edit Card**: Select any row in the Monitored Folders grid to change its **Profile**, customize per-folder rules/prompts via **Customize Rules & Prompts...** / **Reset Overrides** (displayed as `<Profile> (Custom: N)` in the **Profile** column without creating a new saved profile), adjust **Monitoring Depth**, or configure **Auto-file** settings and click **Save Folder Settings**.
 
 ### Opt-In Monitored Folder Auto-Filing
 
@@ -250,6 +250,13 @@ Profiles bundle file eligibility filters, exclusions, evidence switches, AI mode
 - **Start Autofiler II automatically minimized to the system tray when Windows starts**: Registers `"<AutofilerII.exe>" --minimized` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`AutofilerII`).
 - **Show Windows tray notifications when monitored folders need a decision or hit an auto-file conflict** *(enabled by default)*: Alerts you when a newly arrived monitored file requires a decision, falls below the auto-file threshold, or hits a destination conflict. Clicking the notification opens the **Filing Queue** tab.
 - **Show Windows tray notifications when monitored folders auto-file arriving files** *(enabled by default)*: Displays a concise confirmation (`"filename.pdf" -> Taxes (91% confidence). Click to view in History.`). Clicking the notification opens the **History & Undo** tab directly.
+
+### Built-In Defaults
+- Recover any deleted built-in profiles (8 defaults) or core Prompt Library templates (5 generic defaults) without affecting your custom profiles, custom Prompt Library templates, monitored folders, or history:
+  - **Restore Default Profiles** — restores missing built-in profiles (inheriting the active profile's AI provider and model).
+  - **Restore Core Prompt Templates** — restores missing generic Prompt Library templates.
+  - **Restore Both** — restores missing built-in profiles and core Prompt Library templates together.
+  - **Also reset existing built-in profiles or core templates back to factory defaults** *(unchecked by default)* — when checked, prompts for confirmation before resetting modified built-in items back to their factory rules/prompts (preserving each existing built-in profile's configured AI provider and model), then unchecks itself automatically after completion.
 
 ### Storage & Portable Mode
 - Displays the active storage mode (**Portable** vs **Standard (per-user AppData)**), how it was activated (`portable.txt`, existing `data\autofiler.db`, `--portable`, `--data-dir`, or default `%LocalAppData%`), and the active `autofiler.db` path with an **Open Data Folder** button.

@@ -641,7 +641,9 @@ public sealed class LocalEvidenceEngine
         var ext = extension.TrimStart('.').ToLowerInvariant();
         return ext switch
         {
-            "exe" or "msi" or "msix" => "Installers & Tools",
+            "exe" or "msi" or "msix" or "msixbundle" or "appx" or "appxbundle" or "msp" or "mst" or "cab"
+                or "bat" or "cmd" or "ps1" or "vbs" or "ahk" or "reg" or "jar" or "com" or "scr"
+                or "vsix" or "whl" or "apk" or "xapk" or "dmg" or "pkg" or "deb" or "rpm" or "appimage" => "Installers & Tools",
             "pdf" or "doc" or "docx" or "txt" or "md" or "rtf" => "Documents",
             "xls" or "xlsx" or "csv" => "Spreadsheets",
             "zip" or "7z" or "rar" or "tar" or "gz" => "Archives",
@@ -774,6 +776,17 @@ public sealed class LocalEvidenceEngine
         if (ext is "jpg" or "jpeg" or "png" or "heic") list.Add("photo");
         if (ext is "mp4" or "mov" or "mkv") list.Add("video");
         if (ext is "mp3" or "wav" or "flac") list.Add("audio");
+        if (ext is "exe" or "msi" or "msix" or "msixbundle" or "appx" or "appxbundle" or "msp" or "dmg" or "pkg" or "deb" or "rpm" or "appimage" or "apk" or "xapk")
+        {
+            list.Add("installer");
+            list.Add("software");
+            list.Add("program");
+        }
+        if (ext is "bat" or "cmd" or "ps1" or "vbs" or "ahk" or "reg")
+        {
+            list.Add("script");
+            list.Add("utility");
+        }
         return list;
     }
 

@@ -188,7 +188,8 @@ public sealed class FolderMonitorService : IDisposable
                 if (!File.Exists(normPath))
                     return;
 
-                var profile = _db.GetProfile(latest.Folder.ProfileId);
+                var baseProfile = _db.GetProfile(latest.Folder.ProfileId);
+                var profile = baseProfile is not null ? latest.Folder.ResolveEffectiveProfile(baseProfile) : null;
                 if (profile is not null && !profile.IsFileEligible(normPath, latest.Folder.RootPath))
                     return;
 

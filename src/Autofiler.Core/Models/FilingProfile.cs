@@ -50,6 +50,15 @@ public sealed class FilingProfile
         ".epub", ".mobi", ".azw", ".azw3", ".djvu", ".cbz", ".cbr", ".pdf"
     };
 
+    public static readonly string[] DefaultInstallerAndProgramExtensions =
+    {
+        ".exe", ".msi", ".msix", ".msixbundle", ".appx", ".appxbundle",
+        ".msp", ".mst", ".cab", ".inf", ".reg",
+        ".bat", ".cmd", ".ps1", ".vbs", ".ahk", ".jar", ".com", ".scr",
+        ".iso", ".img", ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz",
+        ".vsix", ".whl", ".apk", ".xapk", ".dmg", ".pkg", ".deb", ".rpm", ".appimage"
+    };
+
     public static string[] GetDefaultExtensionsForPreset(FileTypePreset preset) => preset switch
     {
         FileTypePreset.DocumentsOnly => DefaultDocumentExtensions,
@@ -60,6 +69,7 @@ public sealed class FilingProfile
         FileTypePreset.CodeAndData => DefaultCodeAndDataExtensions,
         FileTypePreset.Spreadsheets => DefaultSpreadsheetExtensions,
         FileTypePreset.Ebooks => DefaultEbookExtensions,
+        FileTypePreset.InstallersAndPrograms => DefaultInstallerAndProgramExtensions,
         _ => Array.Empty<string>()
     };
 

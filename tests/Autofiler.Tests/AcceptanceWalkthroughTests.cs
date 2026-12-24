@@ -261,9 +261,8 @@ public sealed class AcceptanceWalkthroughTests : IDisposable
         var folderBReports = Directory.CreateDirectory(Path.Combine(folderB, "Reports")).FullName;
         File.WriteAllText(Path.Combine(folderBReports, "Quarterly report.txt"), "existing");
 
-        var profiles = orch.Database.GetProfiles();
-        var profA = profiles[0];
-        var profB = profiles[1]; // Documents Only
+        var profA = orch.Database.GetProfile("default-general")!;
+        var profB = orch.Database.GetProfile("default-documents")!; // Documents Only
 
         var (monA, _) = await orch.SetupMonitoredFolderAsync(folderA, profA.Id, DepthMode.RootOnly, 1, false, DepthMode.RootOnly, 1);
         var (monB, _) = await orch.SetupMonitoredFolderAsync(folderB, profB.Id, DepthMode.RootOnly, 1, false, DepthMode.RootOnly, 1);

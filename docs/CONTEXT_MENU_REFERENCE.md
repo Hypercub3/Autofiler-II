@@ -31,7 +31,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 | | **Filename ▶** *(Use Top Suggested, Keep Original, Batch Rename...)* | — | Always visible | No |
 | **3. Status & Reprocessing** | **Defer (D)** / **Defer *N* Selected** | `D` *(toggle)* | Hidden when 0 selected items are deferrable (if ≥1 selected) | No |
 | | **Undefer (D)** / **Undefer *N* Selected** | `D` *(toggle)* | Shown only when ≥1 selected item is deferred | No |
-| | **Reprocess ▶** *(Active Profile, Reset Decisions & Reprocess, Other Profiles)* | — | Always visible | No |
+| | **Reprocess ▶** *(Active Profile, Reset Decisions & Reprocess, Custom Rules & Prompts..., Other Profiles)* | — | Always visible | No |
 | **4. File, Explorer & Clipboard** | **Open File (O)** | `O` | Shown only on single-item selection | Opens default app |
 | | **Reveal in Explorer (E)** / **Reveal Folder(s) in Explorer** | `E` | Always visible | Opens Explorer |
 | | **Open Planned Destination Folder(s)** | — | Shown only when ≥1 selected item has a planned destination folder that exists on disk | Opens Explorer |
@@ -184,7 +184,9 @@ The sections below follow the exact top-to-bottom order and visual separator gro
   2. **Reset Decisions & Reprocess** *(or `Reset Decisions & Reprocess (<count>)`)*
      - Re-runs analysis using the currently active profile with `preserveManualDestination: false`.
      - **Clears** manual destination selections, `Keep in Place`, and proposed-new-folder selection/acceptance flags, and replaces `PlannedFileName` with the top fresh filename suggestion (or `OriginalFileName` if none / disabled).
-  3. **Other Saved Profiles** *(below a separator when additional profiles exist)*
+  3. **Custom Rules & Prompts...**
+     - Opens `ProfileOverrideDialog` pre-loaded with the active profile (or the selected item's existing override on single selection), letting you temporarily override any file-type filter, exclusions, AI provider/model, evidence toggles, grouping mode, thresholds, or prompts—and optionally clear manual decisions—for this reprocess without creating or modifying a saved profile.
+  4. **Other Saved Profiles** *(below a separator when additional profiles exist)*
      - Lists every other saved profile in the database (tooltip shows `AI Provider / Model`).
      - Updates each selected item's `ProfileId` to the chosen profile and re-analyzes it with `preserveManualDestination: true`.
 
@@ -291,6 +293,7 @@ Right-clicking a row in the **History & Undo** table provides:
 - **Open File**: Opens the history entry's file at its `CurrentFullPath` in its default application.
 - **Reveal in Explorer**: Highlights the file at `CurrentFullPath` in File Explorer (or opens its parent folder if missing).
 - **Reprocess Selected**: Brings all selected history entries back into the Filing Queue for fresh analysis with the active profile (files remain in place until explicitly filed).
+- **Reprocess with Custom Rules...**: Opens `ProfileOverrideDialog` so you can reprocess the selected history entries with one-off custom rules, AI model, or prompts without creating a new profile.
 - **Move to Another Destination...**: Opens `MoveDestinationDialog` for the primary selected entry to move it to an alternative destination immediately.
 - **Select Same Batch**: Highlights all visible history entries sharing the primary entry's `LastFilingBatchId`.
 - **Undo Selected...**: Opens `UndoPreviewDialog` (single selection) or `BatchUndoPreviewDialog` (multi-selection) to preview and safely restore files back to their previous/original locations with overwrite checks.

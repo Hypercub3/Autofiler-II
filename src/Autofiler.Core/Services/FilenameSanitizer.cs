@@ -23,10 +23,14 @@ public static class FilenameSanitizer
             return originalFileName;
 
         var baseName = Path.GetFileName(suggested.Trim());
-        // Strip any extension the model may have included if it matches or differs
+        // Strip any extension the model may have included if it matches origExt or looks like a real file extension
+        // (avoids stripping trailing numeric version components like ".1030" when the model omits the extension)
         var currentExt = Path.GetExtension(baseName);
-        if (!string.IsNullOrEmpty(currentExt))
+        if (!string.IsNullOrEmpty(currentExt) &&
+            (string.Equals(currentExt, origExt, StringComparison.OrdinalIgnoreCase) || currentExt.Any(char.IsLetter)))
+        {
             baseName = baseName[..^currentExt.Length];
+        }
 
         // Remove automatic audio/video metadata suffixes
         baseName = AvMetadataSuffixRegex.Replace(baseName, "");
