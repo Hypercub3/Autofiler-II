@@ -2,16 +2,20 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Interop;
 using Autofiler.Core.Models;
 using Autofiler.Core.Services;
+using WinForms = System.Windows.Forms;
 using WpfBrush = System.Windows.Media.Brush;
+using WpfSize = System.Windows.Size;
 
 namespace Autofiler.App.Dialogs;
 
 public partial class ProfileOverrideDialog : Window
 {
     private readonly QueueOrchestrator _orchestrator;
-    private readonly FilingProfile _baseProfile;
+    private readonly List<FilingProfile> _availableProfiles;
+    private FilingProfile _baseProfile;
     private bool _suppressEvents;
     private bool _isUpdatingModelCombo;
     private bool _isFilteringByTyping;
@@ -25,6 +29,7 @@ public partial class ProfileOverrideDialog : Window
     private string? _rankLibPromptId;
     private string? _filenameLibPromptId;
 
+    public FilingProfile SelectedBaseProfile => _baseProfile.Clone();
     public ProfileOverride? ResultOverride { get; private set; }
     public FilingProfile EffectiveProfile { get; private set; }
     public bool ResetManualDecisions => ResetDecisionsCheck.IsChecked == true;
@@ -36,12 +41,17 @@ public partial class ProfileOverrideDialog : Window
         string? title = null,
         string? subtitle = null,
         string confirmButtonText = "Apply Overrides",
-        bool showResetDecisionsOption = false)
+        bool showResetDecisionsOption = false,
+        bool showActivateCurrentOption = true)
     {
         InitializeComponent();
 
         _orchestrator = orchestrator;
         _baseProfile = baseProfile.Clone();
+        _availableProfiles = _orchestrator.Database.GetProfiles();
+        if (!_availableProfiles.Any(p => string.Equals(p.Id, _baseProfile.Id, StringComparison.Ordinal)))
+            _availableProfiles.Insert(0, _baseProfile.Clone());
+
         EffectiveProfile = existingOverride is { HasOverrides: true }
             ? existingOverride.ApplyTo(_baseProfile)
             : _baseProfile.Clone();
@@ -56,11 +66,106 @@ public partial class ProfileOverrideDialog : Window
             HeaderSubtitle.Text = subtitle;
 
         ConfirmBtn.Content = confirmButtonText;
-        BaseProfileInfoText.Text = $"Base profile: {_baseProfile.Name}  •  Changes here will not modify \"{_baseProfile.Name}\" or create a new profile.";
         ResetDecisionsCheck.Visibility = showResetDecisionsOption ? Visibility.Visible : Visibility.Collapsed;
+        ActivateCurrentBtn.Visibility = showActivateCurrentOption ? Visibility.Visible : Visibility.Collapsed;
 
+        _suppressEvents = true;
+        BaseProfileCombo.ItemsSource = _availableProfiles;
+        BaseProfileCombo.SelectedItem = _availableProfiles.FirstOrDefault(p =>
+            string.Equals(p.Id, _baseProfile.Id, StringComparison.Ordinal)) ?? _availableProfiles.FirstOrDefault();
+        _suppressEvents = false;
+
+        UpdateBaseProfileNote();
         LoadPromptLibraryCombos();
-        LoadFromProfile(EffectiveProfile, expandOverriddenSections: true);
+        LoadFromProfile(EffectiveProfile);
+    }
+
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        FitDialogToMonitorWorkArea();
+    }
+
+    private void FitDialogToMonitorWorkArea()
+    {
+        var workArea = GetTargetMonitorWorkArea();
+        if (workArea.Width <= 0 || workArea.Height <= 0)
+            return;
+
+        double maxAllowedWidth = Math.Max(MinWidth, workArea.Width * 0.92);
+        double maxAllowedHeight = Math.Max(MinHeight, workArea.Height * 0.94);
+
+        double targetWidth = Math.Min(1180, maxAllowedWidth);
+        Width = Math.Max(MinWidth, targetWidth);
+        UpdateLayout();
+
+        // Measure full desired height of all expanded content so the dialog expands cleanly to fit it
+        double contentWidth = Math.Max(400, EditorScrollViewer.ActualWidth > 0
+            ? EditorScrollViewer.ActualWidth - 32
+            : targetWidth - 72);
+        EditorContentPanel.Measure(new WpfSize(contentWidth, double.PositiveInfinity));
+
+        double chromeHeight = Math.Max(38, ActualHeight - (Content is FrameworkElement fe ? fe.ActualHeight : ActualHeight - 38));
+        double desiredTotalHeight =
+            chromeHeight +
+            HeaderPanel.ActualHeight +
+            FooterPanel.ActualHeight +
+            EditorContentPanel.DesiredSize.Height +
+            76; // outer/inner margins & card borders
+
+        Height = Math.Max(MinHeight, Math.Min(desiredTotalHeight, maxAllowedHeight));
+
+        // Center cleanly within the monitor's working area
+        Left = workArea.Left + Math.Max(0, (workArea.Width - Width) / 2.0);
+        Top = workArea.Top + Math.Max(0, (workArea.Height - Height) / 2.0);
+    }
+
+    private Rect GetTargetMonitorWorkArea()
+    {
+        try
+        {
+            var referenceWindow = Owner ?? this;
+            var hwnd = new WindowInteropHelper(referenceWindow).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                var screen = WinForms.Screen.FromHandle(hwnd);
+                var source = PresentationSource.FromVisual(this) ?? PresentationSource.FromVisual(referenceWindow);
+                if (source?.CompositionTarget is not null)
+                {
+                    var transform = source.CompositionTarget.TransformFromDevice;
+                    var topLeft = transform.Transform(new System.Windows.Point(screen.WorkingArea.Left, screen.WorkingArea.Top));
+                    var bottomRight = transform.Transform(new System.Windows.Point(screen.WorkingArea.Right, screen.WorkingArea.Bottom));
+                    return new Rect(topLeft, bottomRight);
+                }
+
+                return new Rect(
+                    screen.WorkingArea.Left,
+                    screen.WorkingArea.Top,
+                    screen.WorkingArea.Width,
+                    screen.WorkingArea.Height);
+            }
+        }
+        catch
+        {
+            // Fall back to primary monitor working area
+        }
+
+        return SystemParameters.WorkArea;
+    }
+
+    private void UpdateBaseProfileNote()
+    {
+        BaseProfileInfoText.Text = $"Changes here will not modify \"{_baseProfile.Name}\" or create a new profile.";
+    }
+
+    private void BaseProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        if (BaseProfileCombo.SelectedItem is not FilingProfile selected)
+            return;
+
+        _baseProfile = selected.Clone();
+        UpdateBaseProfileNote();
+        LoadFromProfile(_baseProfile);
     }
 
     private void LoadPromptLibraryCombos()
@@ -71,7 +176,7 @@ public partial class ProfileOverrideDialog : Window
         LibFilenameCombo.ItemsSource = _orchestrator.Database.GetPromptTemplates(PromptTaskType.SuggestFilenames);
     }
 
-    private void LoadFromProfile(FilingProfile profile, bool expandOverriddenSections)
+    private void LoadFromProfile(FilingProfile profile)
     {
         _suppressEvents = true;
         try
@@ -122,20 +227,7 @@ public partial class ProfileOverrideDialog : Window
             _suppressEvents = false;
         }
 
-        var diff = BuildOverrideFromUi();
-        if (expandOverriddenSections && diff is not null)
-        {
-            if (diff.UnderstandFilePrompt is not null)
-                UnderstandExpander.IsExpanded = true;
-            if (diff.RankDestinationsPrompt is not null)
-                RankExpander.IsExpanded = true;
-            if (diff.SuggestFilenamesPrompt is not null)
-                FilenameExpander.IsExpanded = true;
-            if (diff.ClearMatchMinScore.HasValue || diff.ClearMatchMinMargin.HasValue)
-                ThresholdsExpander.IsExpanded = true;
-        }
-
-        UpdateOverrideSummary(diff);
+        UpdateOverrideSummary();
     }
 
     private FilingProfile BuildProfileFromUi()
@@ -185,10 +277,13 @@ public partial class ProfileOverrideDialog : Window
 
     private void UpdateOverrideSummary(ProfileOverride? diff = null)
     {
+        if (ActivateStatusText is not null && ActivateStatusText.Visibility == Visibility.Visible)
+            ActivateStatusText.Visibility = Visibility.Collapsed;
+
         diff ??= BuildOverrideFromUi();
         if (diff is { HasOverrides: true })
         {
-            OverrideBadgeText.Text = diff.GetSummaryText(maxVisibleNames: 3);
+            OverrideBadgeText.Text = $"{_baseProfile.Name}* — {diff.GetSummaryText(maxVisibleNames: 3)}";
             OverrideBadgeText.Foreground = (WpfBrush)FindResource("PrimaryBrush");
             OverrideBadgeBorder.Background = (WpfBrush)FindResource("AccentSoftBrush");
             OverrideBadgeBorder.BorderBrush = (WpfBrush)FindResource("PrimaryBrush");
@@ -616,10 +711,10 @@ public partial class ProfileOverrideDialog : Window
 
     private void ResetAllBtn_Click(object sender, RoutedEventArgs e)
     {
-        LoadFromProfile(_baseProfile, expandOverriddenSections: false);
+        LoadFromProfile(_baseProfile);
     }
 
-    private void ConfirmBtn_Click(object sender, RoutedEventArgs e)
+    private bool ValidateCurrentInputs()
     {
         var selectedPreset = GetSelectedFileTypePreset();
         var extText = CustomExtBox.Text.Trim();
@@ -632,8 +727,32 @@ public partial class ProfileOverrideDialog : Window
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             CustomExtBox.Focus();
-            return;
+            return false;
         }
+        return true;
+    }
+
+    private void ActivateCurrentBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ValidateCurrentInputs())
+            return;
+
+        var edited = BuildProfileFromUi();
+        var diff = ProfileOverride.FromDiff(_baseProfile, edited);
+        _orchestrator.ActivateCustomProfile(_baseProfile, diff);
+
+        var displayName = QueueOrchestrator.FormatProfileDisplayName(_baseProfile.Name, diff is { HasOverrides: true });
+        ActivateStatusText.Text = $"Activated \"{displayName}\" as active profile.";
+        ActivateStatusText.ToolTip = diff is { HasOverrides: true }
+            ? $"Active profile overrides: {string.Join(", ", diff.GetOverriddenSettingNames())}"
+            : $"Active profile is using saved settings for \"{_baseProfile.Name}\".";
+        ActivateStatusText.Visibility = Visibility.Visible;
+    }
+
+    private void ConfirmBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ValidateCurrentInputs())
+            return;
 
         var edited = BuildProfileFromUi();
         ResultOverride = ProfileOverride.FromDiff(_baseProfile, edited);

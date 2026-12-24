@@ -174,6 +174,87 @@ public sealed class ProfileOverrideTests : IDisposable
         orch.SetActiveProfile(otherProfile.Id);
         Assert.Null(orch.GetActiveProfileOverride());
         Assert.Equal(otherProfile.Id, orch.GetActiveProfile().Id);
+        Assert.Equal(otherProfile.Name, orch.GetActiveProfileDisplayName());
+    }
+
+    [Fact]
+    public async Task ActivateCustomProfile_PersistsAcrossReload_ShowsAsteriskName_AndClearsOnSetActiveProfile()
+    {
+        var dbPath = Path.Combine(_tempRoot, "activate_current.db");
+        string targetBaseId;
+        string targetBaseName;
+        int initialProfileCount;
+
+        using (var db = new AutofilerDatabase(dbPath))
+        using (var orch = new QueueOrchestrator(db))
+        {
+            initialProfileCount = db.GetProfiles().Count;
+            var targetBase = db.GetProfiles().First(p => p.Id == "default-existing-only");
+            targetBaseId = targetBase.Id;
+            targetBaseName = targetBase.Name;
+
+            int activeChangedCount = 0;
+            orch.ActiveProfileChanged += (_, _) => activeChangedCount++;
+
+            var customOverride = new ProfileOverride
+            {
+                AllowNewFolderSuggestions = true,
+                SuggestFilenames = true,
+                ExcludedFoldersAndPatterns = "*.tmpcustom",
+                CustomInstructions = "Prefer CustomTarget"
+            };
+
+            orch.ActivateCustomProfile(targetBase, customOverride);
+
+            Assert.Equal(1, activeChangedCount);
+            Assert.Equal(initialProfileCount, db.GetProfiles().Count);
+            Assert.Equal($"{targetBaseName}*", orch.GetActiveProfileDisplayName());
+
+            // Saved base profile must remain untouched
+            var savedBase = db.GetProfile(targetBaseId)!;
+            Assert.False(savedBase.AllowNewFolderSuggestions);
+            Assert.False(savedBase.SuggestFilenames);
+        }
+
+        // Reopen database to verify persistence across app restarts
+        using (var db2 = new AutofilerDatabase(dbPath))
+        using (var orch2 = new QueueOrchestrator(db2))
+        {
+            Assert.Equal(initialProfileCount, db2.GetProfiles().Count);
+            Assert.Equal($"{targetBaseName}*", orch2.GetActiveProfileDisplayName());
+
+            var active = orch2.GetActiveProfile();
+            Assert.Equal(targetBaseId, active.Id);
+            Assert.True(active.AllowNewFolderSuggestions);
+            Assert.True(active.SuggestFilenames);
+            Assert.Equal("*.tmpcustom", active.ExcludedFoldersAndPatterns);
+            Assert.Equal("Prefer CustomTarget", active.CustomInstructions);
+
+            // Active profile operations (e.g., Explorer right-click outside monitored folders) use activated custom settings
+            var folder = Directory.CreateDirectory(Path.Combine(_tempRoot, "ActivateOps")).FullName;
+            var targetDir = Directory.CreateDirectory(Path.Combine(folder, "CustomTarget")).FullName;
+            var otherDir = Directory.CreateDirectory(Path.Combine(folder, "OtherFolder")).FullName;
+            File.WriteAllText(Path.Combine(targetDir, "a.txt"), "stored");
+            File.WriteAllText(Path.Combine(otherDir, "b.txt"), "stored");
+
+            var sample = Path.Combine(folder, "general_note.txt");
+            File.WriteAllText(sample, "General note without specific folder clues.");
+
+            var queued = await orch2.QueueExplicitFilesAsync(new[] { sample });
+            Assert.Single(queued);
+            Assert.True(queued[0].HasProfileOverrides);
+            Assert.NotEmpty(queued[0].FilenameCandidates); // SuggestFilenames = true from active override
+            Assert.Contains(queued[0].DestinationCandidates, c => c.IsProposedNewFolder); // AllowNewFolderSuggestions = true from active override
+            var existingCandidates = queued[0].DestinationCandidates.Where(c => !c.IsProposedNewFolder).ToList();
+            Assert.NotEmpty(existingCandidates);
+            Assert.Equal(targetDir, existingCandidates[0].FolderPath); // CustomInstructions = "Prefer CustomTarget"
+
+            // Explicitly setting the same saved profile as active clears custom overrides & removes asterisk
+            orch2.SetActiveProfile(targetBaseId);
+            Assert.Null(orch2.GetActiveProfileOverride());
+            Assert.Equal(targetBaseName, orch2.GetActiveProfileDisplayName());
+            Assert.False(orch2.GetActiveProfile().AllowNewFolderSuggestions);
+        }
     }
 
     [Fact]

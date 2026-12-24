@@ -89,6 +89,7 @@ public sealed class QueueOrchestrator : IDisposable
     public event EventHandler? QueueChanged;
     public event EventHandler? HistoryChanged;
     public event EventHandler? MonitoredFoldersChanged;
+    public event EventHandler? ActiveProfileChanged;
     public event EventHandler<MonitoredItemQueuedEventArgs>? MonitoredItemQueued;
     public event EventHandler<MonitoredItemAutoFiledEventArgs>? MonitoredItemAutoFiled;
     public event EventHandler<AnalysisProgressEventArgs>? AnalysisProgressChanged;
@@ -233,20 +234,40 @@ public sealed class QueueOrchestrator : IDisposable
         return ov is { HasOverrides: true } ? ov : null;
     }
 
+    public static string FormatProfileDisplayName(string baseProfileName, bool hasOverrides)
+        => hasOverrides ? $"{baseProfileName}*" : baseProfileName;
+
+    public string GetActiveProfileDisplayName()
+    {
+        var baseProfile = GetActiveBaseProfile();
+        bool hasOverrides = GetActiveProfileOverride() is { HasOverrides: true };
+        return FormatProfileDisplayName(baseProfile.Name, hasOverrides);
+    }
+
     public void SetActiveProfileOverride(ProfileOverride? profileOverride)
     {
         var settings = _db.GetSettings();
         settings.ActiveProfileOverride = profileOverride is { HasOverrides: true } ? profileOverride.Clone() : null;
         _db.SaveSettings(settings);
+        ActiveProfileChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ActivateCustomProfile(FilingProfile baseProfile, ProfileOverride? profileOverride)
+    {
+        var settings = _db.GetSettings();
+        settings.ActiveProfileId = baseProfile.Id;
+        settings.ActiveProfileOverride = profileOverride is { HasOverrides: true } ? profileOverride.Clone() : null;
+        _db.SaveSettings(settings);
+        ActiveProfileChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void SetActiveProfile(string profileId)
     {
         var settings = _db.GetSettings();
-        if (!string.Equals(settings.ActiveProfileId, profileId, StringComparison.Ordinal))
-            settings.ActiveProfileOverride = null;
         settings.ActiveProfileId = profileId;
+        settings.ActiveProfileOverride = null;
         _db.SaveSettings(settings);
+        ActiveProfileChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public FilingProfile ResolveProfileForMonitoredFolder(MonitoredFolder folder)

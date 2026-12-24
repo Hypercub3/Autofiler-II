@@ -9,7 +9,7 @@ This guide covers every screen, workflow, dialog, safety rule, and keyboard shor
 The Autofiler II window is divided into three persistent regions:
 
 1. **Top Header Bar**:
-   - Displays the application icon, title, and a live summary of the active profile (`Active Profile: <Name> • <Provider> / <Model>`, plus `(Custom: N override(s))` when active overrides are enabled), along with **Customize...** and **Reset** buttons to enable or clear full custom profile overrides without modifying saved profiles or creating a new profile.
+   - Displays the application icon, title, and a live summary of the active profile (`Active Profile: <Name> • <Provider> / <Model>`, shown with a trailing asterisk as `<Name>*` whenever custom active overrides are enabled), along with **Customize...** and **Reset** buttons to enable or clear full custom profile overrides without modifying saved profiles or creating a new profile.
    - Provides two global entry buttons on the right:
      - **Open Folder...** — starts a one-time review session without adding the folder to persistent monitoring.
      - **Monitor Folder...** — adds or updates a continuously watched folder persisted across restarts.
@@ -225,7 +225,7 @@ Profiles bundle file eligibility filters, exclusions, evidence switches, AI mode
   - **New Profile...**, **Duplicate Profile**, **Set as Active Profile**, and **Delete Profile** (with confirmation; prevents deleting the last remaining profile).
 - **Right Editor (`Profile Settings & Rules`)**:
   - Configure **Profile name**, **Eligible file types** (10 presets + live editable extensions box), **AI Provider & Model** (with live multi-word filter & **Refresh**), **Exclude folders / patterns**, six evidence/destination checkboxes, **New folder grouping** (`Consolidated groups`, `Balanced cohorts`, `Individual per-file`), **Plain-language ranking instructions**, and the three **Task Prompts** backed by the **Prompt Library**.
-  - Click **Save Profile** to persist changes.
+  - Click **Activate Current** to immediately activate the current editor settings as `<Name>*` without overwriting the saved profile or creating a new one, or click **Save Profile** to persist changes to the profile itself.
 
 *(See the dedicated **[Profiles, Prompt Library & AI Guide](PROFILES_AND_AI_GUIDE.md)** for full details on every setting, exclusion syntax, and AI/local scoring rule.)*
 

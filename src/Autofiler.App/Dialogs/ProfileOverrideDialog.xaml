@@ -3,15 +3,16 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Custom Profile Configuration"
         Icon="pack://application:,,,/Assets/autofiler.ico"
-        Width="840"
-        Height="720"
-        MinWidth="680"
+        Width="1120"
+        Height="860"
+        MinWidth="720"
         MinHeight="540"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResizeWithGrip"
         Background="{StaticResource AppBackgroundBrush}"
+        Loaded="Window_Loaded"
         Closed="Window_Closed">
-    <Grid Margin="18">
+    <Grid Margin="16,14">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -19,7 +20,7 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+        <StackPanel x:Name="HeaderPanel" Grid.Row="0" Margin="0,0,0,10">
             <DockPanel LastChildFill="True">
                 <Border x:Name="OverrideBadgeBorder" DockPanel.Dock="Right"
                         Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
@@ -31,19 +32,32 @@
             </DockPanel>
             <TextBlock x:Name="HeaderSubtitle"
                        Text="Override any rules, AI settings, or prompts without creating or modifying a saved profile."
-                       Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0" />
-            <TextBlock x:Name="BaseProfileInfoText" Text="Base profile: General Filing"
-                       Foreground="{StaticResource InfoBrush}" FontSize="12" FontWeight="SemiBold" Margin="0,4,0,0" />
+                       Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+            <Grid Margin="0,8,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="260" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="Base profile:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                <ComboBox x:Name="BaseProfileCombo" Grid.Column="1" DisplayMemberPath="Name" Padding="6,4"
+                          SelectionChanged="BaseProfileCombo_SelectionChanged"
+                          ToolTip="Choose the starting profile to customize below" />
+                <TextBlock x:Name="BaseProfileInfoText" Grid.Column="2"
+                           Text="Changes here will not modify the selected profile or create a new profile."
+                           Foreground="{StaticResource InfoBrush}" FontSize="12" VerticalAlignment="Center"
+                           TextWrapping="Wrap" Margin="10,0,0,0" />
+            </Grid>
         </StackPanel>
 
         <!-- Scrollable Full Profile Editor -->
-        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0" Margin="0,0,0,12">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
-                <StackPanel>
+        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="0" Margin="0,0,0,10">
+            <ScrollViewer x:Name="EditorScrollViewer" VerticalScrollBarVisibility="Auto" Padding="14,12">
+                <StackPanel x:Name="EditorContentPanel">
                     <!-- Core Settings Grid -->
-                    <Grid Margin="0,0,0,12">
+                    <Grid Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="175" />
+                            <ColumnDefinition Width="170" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
@@ -53,14 +67,14 @@
                         </Grid.RowDefinitions>
 
                         <!-- Eligible file types -->
-                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Eligible file types:" VerticalAlignment="Center" Margin="0,4" />
-                        <Grid Grid.Row="0" Grid.Column="1" Margin="0,4">
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Eligible file types:" VerticalAlignment="Center" Margin="0,3" />
+                        <Grid Grid.Row="0" Grid.Column="1" Margin="0,3">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="175" />
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="FileTypeCombo" Grid.Column="0" Padding="6,4" SelectionChanged="FileTypeCombo_SelectionChanged">
+                            <ComboBox x:Name="FileTypeCombo" Grid.Column="0" Padding="6,3" SelectionChanged="FileTypeCombo_SelectionChanged">
                                 <ComboBoxItem Content="All files" Tag="AllFiles" />
                                 <ComboBoxItem Content="Documents" Tag="DocumentsOnly" />
                                 <ComboBoxItem Content="Images" Tag="Images" />
@@ -74,7 +88,7 @@
                                 <ComboBoxItem Content="Custom extensions" Tag="Custom" />
                             </ComboBox>
                             <Grid Grid.Column="2">
-                                <TextBox x:Name="CustomExtBox" Padding="6,4" TextChanged="CustomExtBox_TextChanged"
+                                <TextBox x:Name="CustomExtBox" Padding="6,3" TextChanged="CustomExtBox_TextChanged"
                                          ToolTip="Comma-separated extensions (e.g. .pdf, .mp4). Editing automatically switches to Custom extensions." />
                                 <TextBlock x:Name="CustomExtPlaceholder"
                                            Text="All extensions allowed — type extensions (e.g. .pdf, .mp4) to filter"
@@ -84,18 +98,18 @@
                         </Grid>
 
                         <!-- AI Provider & Model -->
-                        <TextBlock Grid.Row="1" Grid.Column="0" Text="AI Provider &amp; Model:" VerticalAlignment="Center" Margin="0,4" />
-                        <WrapPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4">
-                            <ComboBox x:Name="AiProviderCombo" Width="130" Padding="6,4" SelectionChanged="AiProviderCombo_SelectionChanged">
+                        <TextBlock Grid.Row="1" Grid.Column="0" Text="AI Provider &amp; Model:" VerticalAlignment="Center" Margin="0,3" />
+                        <WrapPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,3">
+                            <ComboBox x:Name="AiProviderCombo" Width="130" Padding="6,3" SelectionChanged="AiProviderCombo_SelectionChanged">
                                 <ComboBoxItem Content="OpenAI" Tag="OpenAI" />
                                 <ComboBoxItem Content="Google" Tag="Google" />
                                 <ComboBoxItem Content="Anthropic" Tag="Anthropic" />
                                 <ComboBoxItem Content="OpenRouter" Tag="OpenRouter" />
                             </ComboBox>
                             <ComboBox x:Name="AiModelCombo"
-                                      Width="280"
+                                      Width="300"
                                       Margin="8,0,0,0"
-                                      Padding="6,4"
+                                      Padding="6,3"
                                       IsEditable="True"
                                       IsTextSearchEnabled="False"
                                       StaysOpenOnEdit="True"
@@ -110,7 +124,7 @@
                                     Content="Refresh"
                                     Style="{StaticResource SecondaryButtonStyle}"
                                     Margin="6,0,0,0"
-                                    Padding="8,4"
+                                    Padding="8,3"
                                     Click="RefreshModelsBtn_Click"
                                     ToolTip="Reload available models from the selected provider" />
                             <TextBlock x:Name="KeyStatusText" VerticalAlignment="Center" Margin="10,0,0,0" FontSize="12"
@@ -118,33 +132,33 @@
                         </WrapPanel>
 
                         <!-- Exclude folders / patterns -->
-                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Exclude folders / patterns:" VerticalAlignment="Center" Margin="0,4" />
-                        <TextBox x:Name="ExcludedPatternsBox" Grid.Row="2" Grid.Column="1" Padding="6,4" Margin="0,4"
+                        <TextBlock Grid.Row="2" Grid.Column="0" Text="Exclude folders / patterns:" VerticalAlignment="Center" Margin="0,3" />
+                        <TextBox x:Name="ExcludedPatternsBox" Grid.Row="2" Grid.Column="1" Padding="6,3" Margin="0,3"
                                  TextChanged="AnySetting_Changed"
                                  ToolTip="Comma-separated folder names or wildcard patterns to skip during scanning, monitoring, and destination discovery (e.g. Archive, node_modules, .git, *.bak, draft_*)" />
                     </Grid>
 
                     <!-- Evidence & Destination Checkboxes + Grouping -->
                     <Border Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
-                            BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+                            BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
                         <StackPanel>
-                            <UniformGrid Columns="2">
-                                <CheckBox x:Name="AnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,4"
+                            <UniformGrid Columns="3">
+                                <CheckBox x:Name="AnalyzeContentsCheck" Content="Analyze incoming file contents" Margin="0,3,8,3"
                                           Checked="AnySetting_Changed" Unchecked="AnySetting_Changed" />
-                                <CheckBox x:Name="UseFilenamesCheck" Content="Use filenames in destination ranking" Margin="0,4"
+                                <CheckBox x:Name="UseFilenamesCheck" Content="Use filenames in destination ranking" Margin="0,3,8,3"
                                           Checked="AnySetting_Changed" Unchecked="AnySetting_Changed" />
-                                <CheckBox x:Name="UseMetadataCheck" Content="Use file metadata in destination ranking" Margin="0,4"
+                                <CheckBox x:Name="UseMetadataCheck" Content="Use file metadata in destination ranking" Margin="0,3,0,3"
                                           Checked="AnySetting_Changed" Unchecked="AnySetting_Changed" />
-                                <CheckBox x:Name="DeeperDestCheck" Content="Allow deeper subfolders as destinations" Margin="0,4"
+                                <CheckBox x:Name="DeeperDestCheck" Content="Allow deeper subfolders as destinations" Margin="0,3,8,3"
                                           Checked="AnySetting_Changed" Unchecked="AnySetting_Changed" />
-                                <CheckBox x:Name="AllowNewFolderCheck" Content="Allow suggesting new folders" Margin="0,4"
+                                <CheckBox x:Name="AllowNewFolderCheck" Content="Allow suggesting new folders" Margin="0,3,8,3"
                                           Checked="AllowNewFolderCheck_Changed" Unchecked="AllowNewFolderCheck_Changed" />
-                                <CheckBox x:Name="SuggestFilenamesCheck" Content="Suggest filenames (omits A/V suffixes &amp; folder dates)" Margin="0,4"
+                                <CheckBox x:Name="SuggestFilenamesCheck" Content="Suggest filenames (omits A/V &amp; folder dates)" Margin="0,3,0,3"
                                           Checked="AnySetting_Changed" Unchecked="AnySetting_Changed" />
                             </UniformGrid>
-                            <WrapPanel x:Name="NewFolderGroupingPanel" VerticalAlignment="Center" Margin="0,8,0,0">
+                            <WrapPanel x:Name="NewFolderGroupingPanel" VerticalAlignment="Center" Margin="0,6,0,0">
                                 <TextBlock Text="New folder grouping:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                <ComboBox x:Name="NewFolderGroupingCombo" Width="375" Padding="6,4"
+                                <ComboBox x:Name="NewFolderGroupingCombo" Width="375" Padding="6,3"
                                           SelectionChanged="AnySetting_Changed">
                                     <ComboBoxItem Content="Consolidated groups (fewest meaningful folders)" Tag="Consolidated" />
                                     <ComboBoxItem Content="Balanced cohorts (shared categories + multi-file topics)" Tag="Balanced" />
@@ -156,139 +170,159 @@
 
                     <!-- Plain-Language Ranking Instructions -->
                     <Border Background="{StaticResource SurfaceAltBrush}" BorderBrush="{StaticResource BorderBrushLight}"
-                            BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                            BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
                         <StackPanel>
-                            <DockPanel Margin="0,0,0,6">
+                            <DockPanel Margin="0,0,0,5">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ComboBox x:Name="LibRankingCombo" Width="210" DisplayMemberPath="Name" Padding="5,3" Margin="0,0,6,0" />
-                                    <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,6,0"
+                                    <ComboBox x:Name="LibRankingCombo" Width="220" DisplayMemberPath="Name" Padding="5,2" Margin="0,0,6,0" />
+                                    <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2" Margin="0,0,6,0"
                                             Click="LoadLibRankingBtn_Click" />
-                                    <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3"
+                                    <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2"
                                             Click="ResetRankingToBaseBtn_Click" />
                                 </StackPanel>
                                 <TextBlock Text="Plain-language ranking instructions" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </DockPanel>
                             <TextBox x:Name="RankingInstructionsBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                     MinHeight="64" MaxHeight="140" VerticalScrollBarVisibility="Auto" Padding="8,6"
+                                     MinHeight="50" MaxHeight="120" VerticalScrollBarVisibility="Auto" Padding="7,5"
                                      TextChanged="RankingInstructionsBox_TextChanged" />
                         </StackPanel>
                     </Border>
 
-                    <!-- Task Prompts (Expandable, auto-expanded if overridden) -->
+                    <!-- Task Prompts (Expanded by default so all prompts are immediately visible) -->
                     <Expander x:Name="UnderstandExpander" Header="Task Prompt 1: Understand the incoming file"
-                              IsExpanded="False" Margin="0,0,0,8"
+                              IsExpanded="True" Margin="0,0,0,6"
                               BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1"
-                              Background="{StaticResource SurfaceAltBrush}" Padding="8">
-                        <StackPanel Margin="0,6,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                              Background="{StaticResource SurfaceAltBrush}" Padding="8,5">
+                        <StackPanel Margin="0,4,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="Prompt Library:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"
                                            Foreground="{StaticResource TextSecondaryBrush}" />
-                                <ComboBox x:Name="LibUnderstandCombo" Width="230" DisplayMemberPath="Name" Padding="5,3" Margin="0,0,6,0" />
-                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,6,0"
+                                <ComboBox x:Name="LibUnderstandCombo" Width="240" DisplayMemberPath="Name" Padding="5,2" Margin="0,0,6,0" />
+                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2" Margin="0,0,6,0"
                                         Click="LoadLibUnderstandBtn_Click" />
-                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3"
+                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2"
                                         Click="ResetUnderstandToBaseBtn_Click" />
                             </StackPanel>
                             <TextBox x:Name="UnderstandPromptBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                     MinHeight="80" MaxHeight="180" VerticalScrollBarVisibility="Auto" Padding="8,6"
+                                     MinHeight="56" MaxHeight="135" VerticalScrollBarVisibility="Auto" Padding="7,5"
                                      TextChanged="UnderstandPromptBox_TextChanged" />
                         </StackPanel>
                     </Expander>
 
                     <Expander x:Name="RankExpander" Header="Task Prompt 2: Rank destination folders"
-                              IsExpanded="False" Margin="0,0,0,8"
+                              IsExpanded="True" Margin="0,0,0,6"
                               BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1"
-                              Background="{StaticResource SurfaceAltBrush}" Padding="8">
-                        <StackPanel Margin="0,6,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                              Background="{StaticResource SurfaceAltBrush}" Padding="8,5">
+                        <StackPanel Margin="0,4,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="Prompt Library:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"
                                            Foreground="{StaticResource TextSecondaryBrush}" />
-                                <ComboBox x:Name="LibRankCombo" Width="230" DisplayMemberPath="Name" Padding="5,3" Margin="0,0,6,0" />
-                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,6,0"
+                                <ComboBox x:Name="LibRankCombo" Width="240" DisplayMemberPath="Name" Padding="5,2" Margin="0,0,6,0" />
+                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2" Margin="0,0,6,0"
                                         Click="LoadLibRankBtn_Click" />
-                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3"
+                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2"
                                         Click="ResetRankToBaseBtn_Click" />
                             </StackPanel>
                             <TextBox x:Name="RankPromptBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                     MinHeight="80" MaxHeight="180" VerticalScrollBarVisibility="Auto" Padding="8,6"
+                                     MinHeight="64" MaxHeight="145" VerticalScrollBarVisibility="Auto" Padding="7,5"
                                      TextChanged="RankPromptBox_TextChanged" />
                         </StackPanel>
                     </Expander>
 
                     <Expander x:Name="FilenameExpander" Header="Task Prompt 3: Suggest filenames"
-                              IsExpanded="False" Margin="0,0,0,8"
+                              IsExpanded="True" Margin="0,0,0,6"
                               BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1"
-                              Background="{StaticResource SurfaceAltBrush}" Padding="8">
-                        <StackPanel Margin="0,6,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                              Background="{StaticResource SurfaceAltBrush}" Padding="8,5">
+                        <StackPanel Margin="0,4,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="Prompt Library:" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="12"
                                            Foreground="{StaticResource TextSecondaryBrush}" />
-                                <ComboBox x:Name="LibFilenameCombo" Width="230" DisplayMemberPath="Name" Padding="5,3" Margin="0,0,6,0" />
-                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3" Margin="0,0,6,0"
+                                <ComboBox x:Name="LibFilenameCombo" Width="240" DisplayMemberPath="Name" Padding="5,2" Margin="0,0,6,0" />
+                                <Button Content="Load" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2" Margin="0,0,6,0"
                                         Click="LoadLibFilenameBtn_Click" />
-                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,3"
+                                <Button Content="Reset to Base" Style="{StaticResource SecondaryButtonStyle}" Padding="8,2"
                                         Click="ResetFilenameToBaseBtn_Click" />
                             </StackPanel>
                             <TextBox x:Name="FilenamePromptBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                     MinHeight="80" MaxHeight="180" VerticalScrollBarVisibility="Auto" Padding="8,6"
+                                     MinHeight="54" MaxHeight="130" VerticalScrollBarVisibility="Auto" Padding="7,5"
                                      TextChanged="FilenamePromptBox_TextChanged" />
                         </StackPanel>
                     </Expander>
 
-                    <!-- Advanced Confidence Thresholds -->
+                    <!-- Advanced Confidence Thresholds (Expanded by default) -->
                     <Expander x:Name="ThresholdsExpander" Header="Advanced: Clear-match preselection thresholds"
-                              IsExpanded="False" Margin="0,0,0,4"
+                              IsExpanded="True" Margin="0,0,0,4"
                               BorderBrush="{StaticResource BorderBrushLight}" BorderThickness="1"
-                              Background="{StaticResource SurfaceAltBrush}" Padding="8">
-                        <StackPanel Margin="0,6,0,0">
-                            <Grid Margin="0,0,0,6">
+                              Background="{StaticResource SurfaceAltBrush}" Padding="8,5">
+                        <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="210" />
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="42" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Clear-match minimum score:" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="0" Text="Minimum score:" VerticalAlignment="Center" Margin="0,0,8,0" />
                                 <Slider x:Name="ClearScoreSlider" Grid.Column="1" Minimum="30" Maximum="95" Value="58"
                                         TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
                                         ValueChanged="ThresholdSlider_ValueChanged" />
                                 <TextBlock x:Name="ClearScoreText" Grid.Column="2" Text="58%" FontWeight="SemiBold"
                                            VerticalAlignment="Center" HorizontalAlignment="Right" />
                             </Grid>
-                            <Grid>
+                            <Grid Grid.Column="2">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="210" />
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="42" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Clear-match minimum margin:" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="0" Text="Minimum margin:" VerticalAlignment="Center" Margin="0,0,8,0" />
                                 <Slider x:Name="ClearMarginSlider" Grid.Column="1" Minimum="0" Maximum="50" Value="12"
                                         TickFrequency="1" IsSnapToTickEnabled="True" VerticalAlignment="Center"
                                         ValueChanged="ThresholdSlider_ValueChanged" />
                                 <TextBlock x:Name="ClearMarginText" Grid.Column="2" Text="12%" FontWeight="SemiBold"
                                            VerticalAlignment="Center" HorizontalAlignment="Right" />
                             </Grid>
-                        </StackPanel>
+                        </Grid>
                     </Expander>
 
                     <!-- Optional Reprocess Checkbox -->
                     <CheckBox x:Name="ResetDecisionsCheck"
                               Content="Clear manual destination and filename selections before reprocessing"
-                              Margin="0,10,0,0"
+                              Margin="0,8,0,0"
                               Visibility="Collapsed" />
                 </StackPanel>
             </ScrollViewer>
         </Border>
 
         <!-- Footer Actions -->
-        <DockPanel Grid.Row="2" LastChildFill="False">
-            <Button x:Name="ResetAllBtn" DockPanel.Dock="Left" Content="Reset All to Base Profile"
-                    Style="{StaticResource SecondaryButtonStyle}" Click="ResetAllBtn_Click" />
+        <DockPanel x:Name="FooterPanel" Grid.Row="2" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button x:Name="ResetAllBtn" Content="Reset All to Base Profile"
+                        Style="{StaticResource SecondaryButtonStyle}" Click="ResetAllBtn_Click" />
+                <Button x:Name="ActivateCurrentBtn" Content="Activate Current"
+                        Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0"
+                        Click="ActivateCurrentBtn_Click"
+                        ToolTip="Make these current settings the active profile without creating or modifying a saved profile" />
+            </StackPanel>
 
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button Content="Cancel" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsCancel="True" />
                 <Button x:Name="ConfirmBtn" Content="Apply Overrides" Style="{StaticResource PrimaryButtonStyle}"
                         IsDefault="True" Click="ConfirmBtn_Click" />
             </StackPanel>
+
+            <TextBlock x:Name="ActivateStatusText"
+                       VerticalAlignment="Center"
+                       Margin="12,0"
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       Foreground="{StaticResource SuccessBrush}"
+                       TextTrimming="CharacterEllipsis"
+                       Visibility="Collapsed" />
         </DockPanel>
     </Grid>
 </Window>

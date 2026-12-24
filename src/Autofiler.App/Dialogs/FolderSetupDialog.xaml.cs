@@ -118,9 +118,13 @@ public partial class FolderSetupDialog : Window
 
     private void SyncUiFromCurrentEffectiveProfile()
     {
+        var baseProfile = GetBaseProfile();
         var effective = GetCurrentEffectiveProfile();
+        var displayName = QueueOrchestrator.FormatProfileDisplayName(baseProfile.Name, _profileOverride is { HasOverrides: true });
 
-        AiConfigText.Text = $"AI: {effective.AiProvider} / {effective.AiModel}";
+        AiConfigText.Text = _profileOverride is { HasOverrides: true }
+            ? $"Effective: {displayName}  •  AI: {effective.AiProvider} / {effective.AiModel}"
+            : $"AI: {effective.AiProvider} / {effective.AiModel}";
 
         _suppressEvents = true;
         try
@@ -143,9 +147,11 @@ public partial class FolderSetupDialog : Window
 
     private void RefreshOverrideSummaryUi()
     {
+        var baseProfile = GetBaseProfile();
         if (_profileOverride is { HasOverrides: true })
         {
-            OverrideSummaryText.Text = _profileOverride.GetSummaryText(maxVisibleNames: 4);
+            var displayName = QueueOrchestrator.FormatProfileDisplayName(baseProfile.Name, hasOverrides: true);
+            OverrideSummaryText.Text = $"{displayName} — {_profileOverride.GetSummaryText(maxVisibleNames: 4)}";
             OverrideSummaryText.Foreground = (WpfBrush)FindResource("PrimaryBrush");
             OverrideSummaryText.ToolTip = string.Join(", ", _profileOverride.GetOverriddenSettingNames());
             ResetOverridesBtn.Visibility = Visibility.Visible;
@@ -285,6 +291,15 @@ public partial class FolderSetupDialog : Window
 
         if (dlg.ShowDialog() == true)
         {
+            var chosenBase = _profiles.FirstOrDefault(p =>
+                string.Equals(p.Id, dlg.SelectedBaseProfile.Id, StringComparison.Ordinal));
+            if (chosenBase is not null && !ReferenceEquals(ProfileCombo.SelectedItem, chosenBase))
+            {
+                _suppressEvents = true;
+                ProfileCombo.SelectedItem = chosenBase;
+                _suppressEvents = false;
+            }
+
             _profileOverride = dlg.ResultOverride;
             SyncUiFromCurrentEffectiveProfile();
         }

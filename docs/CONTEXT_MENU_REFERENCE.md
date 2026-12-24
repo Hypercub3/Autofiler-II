@@ -177,7 +177,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 - **Dynamic Label**: `Reprocess` (single) or `Reprocess (<count> Selected)` (multi).
 - **Enabled When**: At least 1 item is selected.
 - **Submenu Contents**:
-  1. **Active Profile (*Name*)** *(bold)*
+  1. **Active Profile (*Name*)** *(bold; shown as `<Name>*` when custom active overrides are enabled)*
      - Re-extracts evidence and re-runs AI/local analysis for all selected items using the currently active profile (`preserveManualDestination: true`).
      - **Preserves**: Any manual destination selection (`IsManualDestinationSelection`), `Keep in Place` state, accepted proposed new folder flags, and any non-empty `PlannedFileName` (when filename suggestions are enabled by the profile).
      - **Refreshes**: Understanding summary, available evidence summary, destination candidate rankings/reasons, and filename candidate suggestions.
@@ -185,8 +185,8 @@ The sections below follow the exact top-to-bottom order and visual separator gro
      - Re-runs analysis using the currently active profile with `preserveManualDestination: false`.
      - **Clears** manual destination selections, `Keep in Place`, and proposed-new-folder selection/acceptance flags, and replaces `PlannedFileName` with the top fresh filename suggestion (or `OriginalFileName` if none / disabled).
   3. **Custom Rules & Prompts...**
-     - Opens `ProfileOverrideDialog` pre-loaded with the active profile (or the selected item's existing override on single selection), letting you temporarily override any file-type filter, exclusions, AI provider/model, evidence toggles, grouping mode, thresholds, or prompts—and optionally clear manual decisions—for this reprocess without creating or modifying a saved profile.
-  4. **Other Saved Profiles** *(below a separator when additional profiles exist)*
+     - Opens `ProfileOverrideDialog` (auto-sized to fit all expanded prompt and threshold sections on screen, with an in-dialog **Base profile** dropdown and an **Activate Current** button to promote the current settings to the active `<BaseProfile>*` profile), letting you temporarily override any file-type filter, exclusions, AI provider/model, evidence toggles, grouping mode, thresholds, or prompts—and optionally clear manual decisions—for this reprocess without creating or modifying a saved profile.
+  4. **Other Saved Profiles** *(below a separator; also includes the unmodified base profile when custom active overrides are active)*
      - Lists every other saved profile in the database (tooltip shows `AI Provider / Model`).
      - Updates each selected item's `ProfileId` to the chosen profile and re-analyzes it with `preserveManualDestination: true`.
 
