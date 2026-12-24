@@ -94,3 +94,6 @@ ehthumbs.db
 *.swp
 *~
 *(conflicted copy*
+
+# Local / custom files
+custom stuff/

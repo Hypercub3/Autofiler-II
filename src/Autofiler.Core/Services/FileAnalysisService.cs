@@ -11,19 +11,22 @@ public sealed class FileAnalysisService
     private readonly IAiProviderClient _aiClient;
     private readonly LocalEvidenceEngine _localEngine;
     private readonly CredentialStore _credentials;
+    private readonly Func<int> _getMaxCandidateFoldersForAi;
 
     public FileAnalysisService(
         FileContentExtractor extractor,
         DestinationScanner scanner,
         IAiProviderClient aiClient,
         LocalEvidenceEngine localEngine,
-        CredentialStore credentials)
+        CredentialStore credentials,
+        Func<int>? getMaxCandidateFoldersForAi = null)
     {
         _extractor = extractor;
         _scanner = scanner;
         _aiClient = aiClient;
         _localEngine = localEngine;
         _credentials = credentials;
+        _getMaxCandidateFoldersForAi = getMaxCandidateFoldersForAi ?? (() => AppSettings.DefaultMaxCandidateFoldersForAi);
     }
 
     private const int MaxCohortItemsPerChunk = 50;
@@ -72,6 +75,7 @@ public sealed class FileAnalysisService
                 var apiKey = _credentials.GetApiKey(profile.AiProvider);
                 if (!string.IsNullOrWhiteSpace(apiKey))
                 {
+                    var aiCandidateFolders = ApplyAiFolderCap(candidateFolders);
                     response = await _aiClient.AnalyzeAsync(
                         profile.AiProvider,
                         apiKey,
@@ -79,7 +83,7 @@ public sealed class FileAnalysisService
                         profile,
                         evidence,
                         item.RootPath,
-                        candidateFolders,
+                        aiCandidateFolders,
                         batchContext,
                         ct);
                 }
@@ -187,6 +191,15 @@ public sealed class FileAnalysisService
         }
     }
 
+    private List<DestinationFolderSnapshot> ApplyAiFolderCap(List<DestinationFolderSnapshot> folders)
+    {
+        int limit = _getMaxCandidateFoldersForAi();
+        if (limit <= 0 || limit == int.MaxValue || folders.Count <= limit)
+            return folders;
+
+        return folders.Take(limit).ToList();
+    }
+
     private static void FinalizeFailedAnalysisStatus(QueueItem item, bool preserveManualDestination)
     {
         if (!preserveManualDestination || (!item.IsManualDestinationSelection && !item.IsKeepInPlace))
@@ -215,6 +228,7 @@ public sealed class FileAnalysisService
 
         var normRoot = AutofilerDatabase.NormalizePath(rootPath);
         var existingFolders = _scanner.DiscoverDestinationFolders(normRoot, profile);
+        var aiExistingFolders = ApplyAiFolderCap(existingFolders);
         var runningAnchors = new List<PendingProposedFolderSnapshot>(anchoredNewFolders);
         var apiKey = _credentials.GetApiKey(profile.AiProvider);
 
@@ -249,7 +263,7 @@ public sealed class FileAnalysisService
                     profile.AiModel,
                     profile,
                     normRoot,
-                    existingFolders,
+                    aiExistingFolders,
                     runningAnchors,
                     cohortInputs,
                     aggressiveManualMerge,

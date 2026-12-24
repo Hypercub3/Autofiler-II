@@ -363,18 +363,19 @@ public sealed class AiProviderClient : IAiProviderClient
         }
 
         sb.AppendLine();
-        sb.AppendLine("Existing candidate destination folders (path and stored filenames only):");
+        sb.AppendLine($"Existing candidate destination folders ({candidateFolders.Count} folder(s), path and stored filenames only):");
         if (candidateFolders.Count == 0)
         {
             sb.AppendLine("- (none)");
         }
         else
         {
-            foreach (var folder in candidateFolders.Take(80))
+            int maxSampleFiles = candidateFolders.Count > 150 ? 8 : 20;
+            foreach (var folder in candidateFolders)
             {
                 var filesSummary = folder.StoredFileNames.Count == 0
                     ? "(empty)"
-                    : string.Join(", ", folder.StoredFileNames.Take(20));
+                    : string.Join(", ", folder.StoredFileNames.Take(maxSampleFiles));
                 sb.AppendLine($"- {folder.RelativePath} | Stored files: {filesSummary}");
             }
         }
@@ -502,16 +503,17 @@ public sealed class AiProviderClient : IAiProviderClient
         sb.AppendLine($"Allow deeper subfolders: {profile.AllowDeeperSubfoldersAsDestinations}");
         sb.AppendLine();
 
-        sb.AppendLine("Existing destination folders on disk:");
+        sb.AppendLine($"Existing destination folders on disk ({existingFolders.Count} folder(s)):");
         if (existingFolders.Count == 0)
         {
             sb.AppendLine("- (none)");
         }
         else
         {
-            foreach (var f in existingFolders.Take(60))
+            int maxSampleFiles = existingFolders.Count > 150 ? 6 : 12;
+            foreach (var f in existingFolders)
             {
-                var files = f.StoredFileNames.Count == 0 ? "(empty)" : string.Join(", ", f.StoredFileNames.Take(12));
+                var files = f.StoredFileNames.Count == 0 ? "(empty)" : string.Join(", ", f.StoredFileNames.Take(maxSampleFiles));
                 sb.AppendLine($"- {f.RelativePath} | Stored files: {files}");
             }
         }

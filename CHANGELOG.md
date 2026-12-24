@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-22
+## [0.2.1] - 2026-12-23
+
+### Added
+- **Configurable AI Destination Folder Limit**: Added an **AI Destination Context** section in **Settings** (`MaxCandidateFoldersForAi`, default `80`, range `10–5000`, plus a **Send all discovered subfolders (no limit)** toggle `UnlimitedCandidateFoldersForAi`) controlling how many discovered subfolders are sent to cloud AI providers during both per-file destination ranking and cohort folder consolidation—allowing large ebook and document libraries with more than 80 subfolders to expose their entire folder hierarchy to the AI.
+
+### Changed
+- **Streamlined Filing Queue Context Menu**: Consolidated related actions into **Set Destination** (now including **Keep in Place**), **Filename** (**Use Top Suggested Filename**, **Keep Original Filename**, **Batch Rename...**), and **Reprocess** (**Active Profile**, **Reset Decisions & Reprocess**, and other saved profiles without duplicating the active profile). Dynamically hides redundant or inapplicable items—including **Accept Proposed New Folder(s)** when identical to **Accept Top Suggested Destination**, **Accept Top Suggested Destination** when nothing needs a destination decision, **Open File** on multi-select, and **Open Planned Destination Folder** when the planned folder does not exist on disk yet—and disables **Use Top Suggested Filename** when the top suggestion is already applied.
 
 ## [0.2.0] - 2026-12-22
 

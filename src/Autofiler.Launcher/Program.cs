@@ -8,8 +8,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Autofiler II")]
 [assembly: AssemblyDescription("Native Windows launcher for Autofiler II.")]
 [assembly: AssemblyProduct("Autofiler II")]
-[assembly: AssemblyVersion("0.2.0.0")]
-[assembly: AssemblyFileVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.2.1.0")]
+[assembly: AssemblyFileVersion("0.2.1.0")]
 
 namespace Autofiler.Launcher
 {

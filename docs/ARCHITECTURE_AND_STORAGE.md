@@ -207,13 +207,13 @@ dotnet publish src/Autofiler.App/Autofiler.App.csproj `
   --self-contained true `
   -p:DebugType=none `
   -p:DebugSymbols=false `
-  -o release/AutofilerII-v0.2.0-win-x64
+  -o release/AutofilerII-v0.2.1-win-x64
 
 # 2. Create portable ZIP archive
-Compress-Archive -Path "release/AutofilerII-v0.2.0-win-x64/*" `
-  -DestinationPath "release/AutofilerII-v0.2.0-win-x64.zip" -Force
+Compress-Archive -Path "release/AutofilerII-v0.2.1-win-x64/*" `
+  -DestinationPath "release/AutofilerII-v0.2.1-win-x64.zip" -Force
 
 # 3. Generate SHA-256 checksum
-$hash = (Get-FileHash "release/AutofilerII-v0.2.0-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  AutofilerII-v0.2.0-win-x64.zip" | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
+$hash = (Get-FileHash "release/AutofilerII-v0.2.1-win-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  AutofilerII-v0.2.1-win-x64.zip" | Set-Content -Path "release/SHA256SUMS.txt" -Encoding ascii
 ```

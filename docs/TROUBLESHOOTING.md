@@ -30,7 +30,7 @@ If a file inside an active monitored folder is **deleted, moved away, or renamed
 
 ### Why is the **File** button disabled for my selected item?
 An item can only be filed when its status is **`Ready`**. Check the item's status badge and **Planned Destination** column:
-- **`Needs Decision` (`[Proposed new folder] ...`)**: Proposed new folders **never** auto-approve. Click **Accept New Folder** in the right-hand inspector (or right-click → **Accept Proposed New Folder(s)**) to transition it to **`Ready`**.
+- **`Needs Decision` (`[Proposed new folder] ...`)**: Proposed new folders **never** auto-approve. Click **Accept New Folder** in the right-hand inspector (or right-click → **Accept Top Suggested Destination**, or **Accept Proposed New Folder(s)** when a proposed folder isn't `#1`) to transition it to **`Ready`**.
 - **`Needs Decision` (`(Choose destination)`)**: Top existing folder candidates were either below the clear-match score (`58%`) or within `12%` of a competing folder. Pick a candidate card (`1` / `2` / `3`), right-click → **Accept Top Suggested Destination**, browse to a folder, or choose **Keep in Place**.
 - **`Deferred`**: Undefer the item first (`D` or right-click → **Undefer**).
 - **`Analyzing`**: Wait a moment for analysis to finish (or manually assign a destination—your choice will be preserved when analysis completes).

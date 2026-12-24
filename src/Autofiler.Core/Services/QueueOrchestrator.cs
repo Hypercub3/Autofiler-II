@@ -110,7 +110,8 @@ public sealed class QueueOrchestrator : IDisposable
             _scanner,
             _aiClient,
             localEngine,
-            _credentials);
+            _credentials,
+            () => _db.GetSettings().GetEffectiveMaxCandidateFoldersForAi());
         _execution = new FilingExecutionService(db, selfMoves);
         _monitor = new FolderMonitorService(db, selfMoves);
         _monitor.FileArrived += OnMonitorFileArrived;
@@ -827,6 +828,72 @@ public sealed class QueueOrchestrator : IDisposable
         return !item.IsReadyToFile && item.DestinationCandidates.Any(c => c.IsProposedNewFolder);
     }
 
+    public static string? GetPendingProposedNewFolderTargetPath(QueueItem item)
+    {
+        if (!HasPendingProposedNewFolder(item))
+            return null;
+
+        var proposed = item.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
+        var targetPath = (item.IsProposedNewFolderSelected && !string.IsNullOrWhiteSpace(item.PlannedDestinationFolder))
+            ? item.PlannedDestinationFolder
+            : proposed?.FolderPath;
+
+        return string.IsNullOrWhiteSpace(targetPath)
+            ? null
+            : AutofilerDatabase.NormalizePath(targetPath);
+    }
+
+    /// <summary>
+    /// Returns true when "Accept Proposed New Folder(s)" has at least one actionable item
+    /// AND would not perform the exact same update as "Accept Top Suggested Destination".
+    /// </summary>
+    public static bool ShouldShowAcceptProposedNewFolders(IReadOnlyCollection<QueueItem> selectedItems)
+    {
+        var proposedTargets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in selectedItems)
+        {
+            var targetPath = GetPendingProposedNewFolderTargetPath(item);
+            if (!string.IsNullOrWhiteSpace(targetPath))
+                proposedTargets[item.Id] = targetPath;
+        }
+
+        if (proposedTargets.Count == 0)
+            return false;
+
+        var topTargets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in selectedItems)
+        {
+            if (!CanAcceptTopDestination(item))
+                continue;
+
+            topTargets[item.Id] = AutofilerDatabase.NormalizePath(item.DestinationCandidates[0].FolderPath);
+        }
+
+        if (proposedTargets.Count != topTargets.Count)
+            return true;
+
+        foreach (var kv in proposedTargets)
+        {
+            if (!topTargets.TryGetValue(kv.Key, out var topPath) ||
+                !string.Equals(kv.Value, topPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool CanApplyTopSuggestedFilename(QueueItem item)
+    {
+        var topName = item.FilenameCandidates.FirstOrDefault()?.SuggestedName;
+        if (string.IsNullOrWhiteSpace(topName))
+            return false;
+
+        var sanitized = FilenameSanitizer.SanitizeSuggestedFileName(topName, item.OriginalFileName);
+        return !string.Equals(item.PlannedFileName, sanitized, StringComparison.Ordinal);
+    }
+
     public static List<QueueItem> GetConsolidatableCohortItems(
         IReadOnlyList<QueueItem> allQueueItems,
         IReadOnlyCollection<string>? selectedIds = null,
@@ -1003,19 +1070,12 @@ public sealed class QueueOrchestrator : IDisposable
 
         foreach (var item in items)
         {
-            if (!HasPendingProposedNewFolder(item))
-                continue;
-
-            var proposed = item.DestinationCandidates.FirstOrDefault(c => c.IsProposedNewFolder);
-            var targetPath = (item.IsProposedNewFolderSelected && !string.IsNullOrWhiteSpace(item.PlannedDestinationFolder))
-                ? item.PlannedDestinationFolder
-                : proposed?.FolderPath;
-
+            var targetPath = GetPendingProposedNewFolderTargetPath(item);
             if (string.IsNullOrWhiteSpace(targetPath))
                 continue;
 
             item.IsKeepInPlace = false;
-            item.PlannedDestinationFolder = AutofilerDatabase.NormalizePath(targetPath);
+            item.PlannedDestinationFolder = targetPath;
             item.IsManualDestinationSelection = true;
             item.IsProposedNewFolderSelected = true;
             item.IsProposedNewFolderAccepted = true;

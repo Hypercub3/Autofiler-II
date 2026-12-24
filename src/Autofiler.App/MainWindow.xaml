@@ -140,25 +140,20 @@
                                               Click="QueueCtxConsolidateProposed_Click" Visibility="Collapsed" />
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxSetDestinationMenu" Header="Set Destination" />
-                                    <MenuItem x:Name="QueueCtxKeepInPlace" Header="Keep in Place"
-                                              Click="BulkKeepInPlaceBtn_Click" />
-                                    <Separator />
-                                    <MenuItem x:Name="QueueCtxUseTopFilename" Header="Use Top Suggested Filename"
-                                              Click="QueueCtxUseTopFilename_Click" />
-                                    <MenuItem x:Name="QueueCtxKeepOriginalFilename" Header="Keep Original Filename"
-                                              Click="BulkKeepOriginalNameBtn_Click" />
-                                    <MenuItem x:Name="QueueCtxBatchRename" Header="Batch Rename..."
-                                              Click="QueueCtxBatchRename_Click" />
+                                    <MenuItem x:Name="QueueCtxFilenameMenu" Header="Filename">
+                                        <MenuItem x:Name="QueueCtxUseTopFilename" Header="Use Top Suggested Filename"
+                                                  Click="QueueCtxUseTopFilename_Click" />
+                                        <MenuItem x:Name="QueueCtxKeepOriginalFilename" Header="Keep Original Filename"
+                                                  Click="BulkKeepOriginalNameBtn_Click" />
+                                        <MenuItem x:Name="QueueCtxBatchRename" Header="Batch Rename..."
+                                                  Click="QueueCtxBatchRename_Click" />
+                                    </MenuItem>
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxDeferSelected" Header="Defer (D)"
                                               Click="QueueCtxDeferSelected_Click" />
                                     <MenuItem x:Name="QueueCtxUndeferSelected" Header="Undefer (D)"
                                               Click="QueueCtxUndeferSelected_Click" />
-                                    <MenuItem x:Name="QueueCtxReprocessActive" Header="Reprocess Selected (Active Profile)"
-                                              Click="ReprocessQueueBtn_Click" />
-                                    <MenuItem x:Name="QueueCtxReprocessWithProfileMenu" Header="Reprocess with Profile" />
-                                    <MenuItem x:Name="QueueCtxResetAndReprocess" Header="Reset Decisions &amp; Reprocess"
-                                              Click="QueueCtxResetAndReprocess_Click" />
+                                    <MenuItem x:Name="QueueCtxReprocessMenu" Header="Reprocess" />
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxOpenFile" Header="Open File (O)"
                                               Click="OpenSelectedQueueFileBtn_Click" />
@@ -170,7 +165,6 @@
                                               Click="QueueCtxCopyPaths_Click" />
                                     <Separator />
                                     <MenuItem x:Name="QueueCtxSelectMenu" Header="Select" />
-                                    <Separator />
                                     <MenuItem x:Name="QueueCtxRemove" Header="Remove from Queue (Del)"
                                               Click="RemoveQueueItemBtn_Click" />
                                     <MenuItem x:Name="QueueCtxRemoveMissing" Header="Remove Missing Files"
@@ -901,6 +895,28 @@
                                     <Button Grid.Row="3" Grid.Column="3" Content="Clear" Style="{StaticResource SecondaryButtonStyle}" Margin="6,5,0,5" Tag="OpenRouter" Click="ClearApiKeyBtn_Click" />
                                     <TextBlock x:Name="OpenRouterKeyStatus" Grid.Row="3" Grid.Column="4" VerticalAlignment="Center" Margin="10,5,0,5" FontSize="12" />
                                 </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- AI Destination Context -->
+                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="AI Destination Context" FontSize="15" FontWeight="Bold" Margin="0,0,0,4" />
+                                <TextBlock Text="Controls how many discovered subfolders under a root folder are sent to cloud AI providers during destination ranking and cohort folder consolidation. Increase this limit (or enable unlimited) for large ebook or document libraries with more than 80 subfolders."
+                                           Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                                    <TextBlock Text="Max existing folders sent to AI:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                    <TextBox x:Name="MaxCandidateFoldersBox" Width="80" Padding="6,4" VerticalContentAlignment="Center"
+                                             KeyDown="MaxCandidateFoldersBox_KeyDown"
+                                             ToolTip="Enter a number between 10 and 5000 (default: 80)" />
+                                    <Button x:Name="SaveMaxCandidateFoldersBtn" Content="Save" Style="{StaticResource SecondaryButtonStyle}"
+                                            Margin="8,0,10,0" Click="SaveMaxCandidateFoldersBtn_Click" />
+                                    <TextBlock x:Name="MaxCandidateFoldersHintText" Text="Range: 10–5000 (default 80)"
+                                               VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" />
+                                </StackPanel>
+                                <CheckBox x:Name="UnlimitedCandidateFoldersCheck"
+                                          Content="Send all discovered subfolders (no limit — recommended for large libraries on high-context models)"
+                                          Checked="UnlimitedCandidateFoldersCheck_Changed" Unchecked="UnlimitedCandidateFoldersCheck_Changed" />
                             </StackPanel>
                         </Border>
 

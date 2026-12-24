@@ -17,7 +17,7 @@ This guide walks you through installing or building **Autofiler II**, optionally
 ## 2. Launching the Application
 
 ### Option A — Portable Self-Contained Release
-1. Extract the release archive (for example, `AutofilerII-v0.2.0-win-x64.zip`) to any folder on your PC.
+1. Extract the release archive (for example, `AutofilerII-v0.2.1-win-x64.zip`) to any folder on your PC.
 2. Run `AutofilerII.exe`.
 
 ### Option B — Repository Quick Launcher

@@ -6,7 +6,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 
 - **Filing Queue & Explicit Approval**
   - Displays each queued file's current folder, original filename, planned filename, planned destination, and live status (`Queued...`, `Analyzing...`, `Ready`, `Needs Decision`, `Deferred`, `Error`), streaming per-file analysis updates in real time with live search and status filtering.
-  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Consolidate Folders**, **Set Destination...**, **Keep in Place**, **Keep Original Name**, **Remove**, **Remove Missing**, **Clear Queue**), a selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Consolidate Proposed Folders**, **Set Destination** with **Browse**, **Enter New Path**, and **Common Suggested Folders**, **Use Top Suggested Filename**, **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess with Profile**, **Reset Decisions & Reprocess**, **Copy File Paths**, **Select** helpers, **Remove from Queue**, and **Remove Missing Files** — see the full [Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
+  - Supports drag-and-drop of files or folders onto the window, toolbar bulk actions (**Consolidate Folders**, **Set Destination...**, **Keep in Place**, **Keep Original Name**, **Remove**, **Remove Missing**, **Clear Queue**), a streamlined, selection-aware right-click **Batch Context Menu** (**File Selected Ready**, **Accept Top Suggested Destination**, **Accept Proposed New Folders**, **Consolidate Proposed Folders**, **Set Destination** with **Browse**, **Enter New Path**, **Keep in Place**, and **Common Suggested Folders**, **Filename** with **Use Top Suggested**, **Keep Original**, and **Batch Rename...** with live preview, explicit **Defer / Undefer Selected**, **Reprocess** with **Active Profile**, **Reset Decisions & Reprocess**, and saved profiles, **Open File / Reveal / Open Planned Destination / Copy File Paths**, **Select** helpers, **Remove from Queue**, and **Remove Missing Files** — see the full [Context Menu Reference](docs/CONTEXT_MENU_REFERENCE.md)), **Open File** / **Reveal in Explorer**, and keyboard shortcuts (`Ctrl+F`, `Ctrl+Enter`, `Delete`, `D`, `O`, `E`, `1`/`2`/`3`, `Enter` to apply filename).
   - Preselects clear existing matches, leaves uncertain matches and proposed new folders pending until approved, and shows exact batch counts (e.g., `File 8 files`) before applying.
   - Scanning, selecting destinations, and reprocessing are strictly planning actions—files are never moved or renamed until you click **File**.
 - **One-Time Cleanup & Continuous Folder Monitoring**
@@ -25,7 +25,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
   - Configurable file-type filters (**All files**, **Documents**, **Images**, **Audio**, **Video**, **Archives**, **Code & Data**, **Spreadsheets**, **Ebooks**, and always-editable **Custom extensions**), per-profile **Exclude folders / patterns** (folder names and wildcards), content-analysis toggles, filename/metadata weighting, subfolder eligibility, new-folder suggestions, and per-profile **New folder grouping** (**Consolidated groups**, **Balanced cohorts**, or **Individual per-file**).
   - Editable **Plain-language ranking instructions** and task prompts (**Understand the incoming file**, **Rank destination folders**, **Suggest filenames**) with per-section **Load**, **Update**, **Rename...**, **Save to Library...**, **Delete**, and **Restore default** controls backed by a reusable **Prompt Library**.
 - **AI Providers & Local Evidence Engine**
-  - Supports **OpenAI**, **Google (Gemini)**, **Anthropic**, and **OpenRouter** with live provider model listing, search/filtering, and encrypted per-user API key storage.
+  - Supports **OpenAI**, **Google (Gemini)**, **Anthropic**, and **OpenRouter** with live provider model listing, search/filtering, encrypted per-user API key storage, and a configurable **AI Destination Context** folder limit (default `80`, adjustable `10–5000` or **Send all discovered subfolders** for large libraries).
   - Includes a built-in local evidence engine for offline or fallback ranking.
 - **History, Corrections & Undo**
   - Records original and current locations, alternative destinations considered, batch groupings, `Auto-filed` actions, and full move chains, with live history search and **Open File** / **Reveal in Explorer** actions.
@@ -38,7 +38,7 @@ A Windows desktop application (WPF, .NET 8) that helps you decide where files be
 ## Requirements
 
 - Windows 10 or Windows 11 (64-bit)
-- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.0-win-x64/`)
+- No separate .NET runtime is required when using a self-contained release package (`release/AutofilerII-v0.2.1-win-x64/`)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (only required for building from source)
 
 ## Getting Started
@@ -57,7 +57,7 @@ dotnet build AutofilerII.sln -c Release
 dotnet run --project src/Autofiler.App/Autofiler.App.csproj
 
 # Publish a self-contained Windows x64 release (no .NET runtime required)
-dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.0-win-x64
+dotnet publish src/Autofiler.App/Autofiler.App.csproj -c Release -r win-x64 --self-contained true -p:DebugType=none -p:DebugSymbols=false -o release/AutofilerII-v0.2.1-win-x64
 ```
 
 ### Command-Line Options

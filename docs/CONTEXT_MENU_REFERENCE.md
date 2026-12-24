@@ -24,25 +24,20 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 | Group | Menu Item | Shortcut | Dynamic Visibility | Touches Disk? |
 | :--- | :--- | :---: | :--- | :---: |
 | **1. Filing & Approval** | **File This Item** / **File *N* Selected** / **File *M* Ready of *N* Selected** | `Ctrl+Enter` | Always visible | **Yes** (moves/renames/creates folders) |
-| | **Accept Top Suggested Destination** *(count)* | — | Always visible | No |
-| | **Accept Proposed New Folder(s)** *(count)* | — | Shown only if ≥1 selected item has a pending proposed new folder | No |
+| | **Accept Top Suggested Destination** *(count)* | — | Shown only when ≥1 selected item can accept its top suggested destination | No |
+| | **Accept Proposed New Folder(s)** *(count)* | — | Shown only when ≥1 selected item has a pending proposed new folder **and** the action differs from **Accept Top Suggested Destination** | No |
 | | **Consolidate Proposed Folders** *(count)* | — | Shown only when ≥2 eligible proposed-folder items share a root folder | No |
-| **2. Destination Assignment** | **Set Destination ▶** *(submenu)* | — | Always visible | No |
-| | **Keep in Place** / **Keep *N* Selected in Place** | — | Always visible | No |
-| **3. Filename Actions** | **Use Top Suggested Filename(s)** *(count)* | — | Always visible | No |
-| | **Keep Original Filename(s)** *(count)* | — | Always visible | No |
-| | **Batch Rename...** / **Batch Rename *N* Selected...** | — | Always visible | No |
-| **4. Status & Reprocessing** | **Defer (D)** / **Defer *N* Selected** | `D` *(toggle)* | Hidden when 0 selected items are deferrable (if ≥1 selected) | No |
+| **2. Destination & Filename** | **Set Destination ▶** *(Browse, Enter New Path, Keep in Place, Common Suggested Folders)* | — | Always visible | No |
+| | **Filename ▶** *(Use Top Suggested, Keep Original, Batch Rename...)* | — | Always visible | No |
+| **3. Status & Reprocessing** | **Defer (D)** / **Defer *N* Selected** | `D` *(toggle)* | Hidden when 0 selected items are deferrable (if ≥1 selected) | No |
 | | **Undefer (D)** / **Undefer *N* Selected** | `D` *(toggle)* | Shown only when ≥1 selected item is deferred | No |
-| | **Reprocess (Active Profile)** | — | Always visible | No |
-| | **Reprocess with Profile ▶** *(submenu)* | — | Always visible | No |
-| | **Reset Decisions & Reprocess** *(count)* | — | Always visible | No |
-| **5. File, Explorer & Clipboard** | **Open File (O)** | `O` | Always visible (single item only) | Opens default app |
+| | **Reprocess ▶** *(Active Profile, Reset Decisions & Reprocess, Other Profiles)* | — | Always visible | No |
+| **4. File, Explorer & Clipboard** | **Open File (O)** | `O` | Shown only on single-item selection | Opens default app |
 | | **Reveal in Explorer (E)** / **Reveal Folder(s) in Explorer** | `E` | Always visible | Opens Explorer |
-| | **Open Planned Destination Folder(s)** | — | Always visible | Opens Explorer |
+| | **Open Planned Destination Folder(s)** | — | Shown only when ≥1 selected item has a planned destination folder that exists on disk | Opens Explorer |
 | | **Copy File Path(s)** | — | Always visible | Copies to clipboard |
-| **6. Selection** | **Select ▶** *(submenu)* | — | Always visible | No |
-| **7. Queue Management** | **Remove from Queue (Del)** | `Del` | Always visible | No |
+| **5. Selection & Queue Management** | **Select ▶** *(submenu)* | — | Always visible | No |
+| | **Remove from Queue (Del)** | `Del` | Always visible | No |
 | | **Remove Missing File(s)** *(count)* | — | Shown only when ≥1 queued item is missing on disk | No |
 
 ---
@@ -65,6 +60,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
   - If any item in a batch fails, a **Batch Filing Report** warning dialog summarizes `[OK]` and `[FAILED]` outcomes per file.
 
 #### Accept Top Suggested Destination
+- **Dynamic Visibility**: **Collapsed (hidden)** when 0 selected items are eligible (e.g., all selected items are already `Ready`).
 - **Dynamic Label**:
   - Single selection: `Accept Top Suggested Destination`
   - Multi-selection: `Accept Top Suggested Destination (<eligibleCount>)`
@@ -78,7 +74,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
   - Marks the item as a manual selection (`IsManualDestinationSelection = true`), clears `Keep in Place`, clears any prior `AnalysisError`, and—if the top candidate is a proposed new folder or does not exist on disk yet—marks the proposed folder as accepted so the item transitions to `Ready`.
 
 #### Accept Proposed New Folder(s)
-- **Dynamic Visibility**: **Collapsed (hidden)** unless at least one selected item has a pending proposed new folder.
+- **Dynamic Visibility**: **Collapsed (hidden)** unless at least one selected item has a pending proposed new folder **and** accepting proposed new folders would not produce the exact same result as **Accept Top Suggested Destination** (for example, it is hidden when a single item's `#1` candidate is already that pending proposed new folder, and shown when `#1` is an existing folder or in a mixed multi-select).
 - **Dynamic Label**:
   - 1 eligible item: `Accept Proposed New Folder`
   - Multiple eligible items: `Accept Proposed New Folders (<proposedCount>)`
@@ -105,7 +101,7 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 
 ---
 
-### 2. Destination Assignment
+### 2. Destination & Filename
 
 #### Set Destination ▶ *(Submenu)*
 - **Dynamic Label**: `Set Destination` (single) or `Set Destination (<count> Selected)` (multi).
@@ -118,7 +114,9 @@ The sections below follow the exact top-to-bottom order and visual separator gro
      - Opens a text input dialog pre-filled with the first selected item's root path.
      - Accepts either an **absolute path** (applied identically to all selected items) or a **relative subfolder path** (resolved relative to each item's own `RootPath`, or `CurrentFolderPath` if `RootPath` is empty).
      - If the target folder does not exist on disk yet, it is marked as an accepted new folder and created only when filed.
-  3. **Common Suggested Folders** *(below a separator; up to 8 entries)*
+  3. **Keep in Place** / **Keep *N* Selected in Place**
+     - Marks all selected items with `IsKeepInPlace = true` and `IsManualDestinationSelection = true`, sets `PlannedDestinationFolder` to each item's `CurrentFolderPath`, resets `PlannedFileName` back to `OriginalFileName`, clears proposed-new-folder flags and `AnalysisError`, and recalculates status (`Ready (keep in place)` for non-deferred items).
+  4. **Common Suggested Folders** *(below a separator; up to 8 entries)*
      - Aggregates destination candidates across all selected items using `FindCommonDestinationCandidates`.
      - Ranked by:
        1. Number of selected items that share the candidate (descending),
@@ -131,49 +129,32 @@ The sections below follow the exact top-to-bottom order and visual separator gro
      - If none of the selected items have destination candidates, displays a disabled `(No suggested folders available)` placeholder.
 - **Effect on Selected Items**: Choosing any destination via Browse, Enter New Path, or a Common Suggested Folder sets `PlannedDestinationFolder`, clears `Keep in Place` and `AnalysisError`, marks `IsManualDestinationSelection = true`, marks new folders as accepted, and recalculates status (typically transitioning non-deferred items to `Ready`).
 
-#### Keep in Place
-- **Dynamic Label**: `Keep in Place` (single) or `Keep <count> Selected in Place` (multi).
+#### Filename ▶ *(Submenu)*
+- **Dynamic Label**: `Filename` (single) or `Filename (<count> Selected)` (multi).
 - **Enabled When**: At least 1 item is selected.
-- **Behavior**:
-  - Marks all selected items with `IsKeepInPlace = true` and `IsManualDestinationSelection = true`.
-  - Sets `PlannedDestinationFolder` to each item's `CurrentFolderPath`.
-  - **Resets `PlannedFileName` back to `OriginalFileName`** (you can subsequently rename in place using the filename actions or the inspector if desired).
-  - Clears proposed-new-folder flags and `AnalysisError`, and recalculates status (`Ready (keep in place)` for non-deferred items).
+- **Submenu Contents**:
+  1. **Use Top Suggested Filename(s)**
+     - **Dynamic Label**: `Use Top Suggested Filename` (single) or `Use Top Suggested Filenames (<applicableCount>)` (multi).
+     - **Enabled When**: At least one selected item has a top `FilenameCandidate` whose sanitized result differs from its current `PlannedFileName`.
+     - **Behavior**: Applies each eligible item's `#1` filename candidate through `FilenameSanitizer.SanitizeSuggestedFileName`, which strips invalid filename characters and automatic audio/video technical suffixes (e.g., `1080p`, `x265`, `320kbps`), caps the base name at 120 characters, and **always preserves the exact original file extension**.
+  2. **Keep Original Filename(s)**
+     - **Dynamic Label**: `Keep Original Filename` (single) or `Keep Original Filenames (<count>)` (multi).
+     - **Behavior**: Resets `PlannedFileName` to `OriginalFileName` for every selected item and recalculates status.
+  3. **Batch Rename...**
+     - **Dynamic Label**: `Batch Rename...` (single) or `Batch Rename <count> Selected...` (multi).
+     - **Behavior**: Opens the **Batch Rename Planned Filenames** dialog (`BatchRenameDialog`) with live preview:
+       - **Start from**: Choose whether rules operate on the **Current planned filename** *(default)* or the **Original filename**.
+       - **Transformation Order** (applied to the base name, excluding extension):
+         1. **Find** / **Replace with** (case-insensitive by default; enable **Match case for Find & Replace** for exact-case matching; leave **Replace with** empty to delete matches).
+         2. **Prefix** (prepended to the start of the base name).
+         3. **Suffix** (appended immediately before the file extension).
+         4. **Sanitization & Extension Preservation**: Passes through `FilenameSanitizer.SanitizeSuggestedFileName`, guaranteeing the original extension is preserved and invalid characters are cleaned.
+       - **Live Preview**: Displays `Status` (`Changed` / `Unchanged`), `Current Planned Name`, and `New Planned Name` for every selected item, along with a summary count.
+       - **Apply**: The **Apply *N* Rename(s)** button is enabled only when at least one filename will actually change. Files on disk remain untouched until filed.
 
 ---
 
-### 3. Filename Actions
-
-#### Use Top Suggested Filename(s)
-- **Dynamic Label**:
-  - Single selection: `Use Top Suggested Filename`
-  - Multi-selection: `Use Top Suggested Filenames (<withSuggestionsCount>)`
-- **Enabled When**: At least one selected item has one or more `FilenameCandidates`.
-- **Behavior**:
-  - Applies each eligible item's `#1` filename candidate through `FilenameSanitizer.SanitizeSuggestedFileName`, which strips invalid filename characters and automatic audio/video technical suffixes (e.g., `1080p`, `x265`, `320kbps`), caps the base name at 120 characters, and **always preserves the exact original file extension**.
-  - Selected items without filename candidates are left unchanged.
-
-#### Keep Original Filename(s)
-- **Dynamic Label**: `Keep Original Filename` (single) or `Keep Original Filenames (<count>)` (multi).
-- **Enabled When**: At least 1 item is selected.
-- **Behavior**: Resets `PlannedFileName` to `OriginalFileName` for every selected item and recalculates status.
-
-#### Batch Rename...
-- **Dynamic Label**: `Batch Rename...` (single) or `Batch Rename <count> Selected...` (multi).
-- **Enabled When**: At least 1 item is selected.
-- **Behavior**: Opens the **Batch Rename Planned Filenames** dialog (`BatchRenameDialog`) with live preview:
-  - **Start from**: Choose whether rules operate on the **Current planned filename** *(default)* or the **Original filename**.
-  - **Transformation Order** (applied to the base name, excluding extension):
-    1. **Find** / **Replace with** (case-insensitive by default; enable **Match case for Find & Replace** for exact-case matching; leave **Replace with** empty to delete matches).
-    2. **Prefix** (prepended to the start of the base name).
-    3. **Suffix** (appended immediately before the file extension).
-    4. **Sanitization & Extension Preservation**: Passes through `FilenameSanitizer.SanitizeSuggestedFileName`, guaranteeing the original extension is preserved and invalid characters are cleaned.
-  - **Live Preview**: Displays `Status` (`Changed` / `Unchanged`), `Current Planned Name`, and `New Planned Name` for every selected item, along with a summary count.
-  - **Apply**: The **Apply *N* Rename(s)** button is enabled only when at least one filename will actually change. Files on disk remain untouched until filed.
-
----
-
-### 4. Status & Reprocessing
+### 3. Status & Reprocessing
 
 #### Defer (D) & Undefer (D)
 - **Eligibility**: Items in `Analyzing` or `Filed` status cannot be deferred or undeferred.
@@ -192,39 +173,29 @@ The sections below follow the exact top-to-bottom order and visual separator gro
   - **Undefer** sets `IsDeferred = false` and recalculates status (restoring `Ready`, `Needs Decision`, or `Error` based on the item's existing destination plan).
   - *Note on keyboard shortcut `D`*: Pressing `D` toggles the deferred state on each selected item (`SetDeferredBulk(..., toggle: true)`), whereas the context menu commands set the explicit target state.
 
-#### Reprocess (Active Profile)
-- **Dynamic Label**: `Reprocess (Active Profile)` (single) or `Reprocess <count> Selected (Active Profile)` (multi).
-- **Tooltip**: Displays the active profile name and notes that manual destination selections are preserved.
+#### Reprocess ▶ *(Submenu)*
+- **Dynamic Label**: `Reprocess` (single) or `Reprocess (<count> Selected)` (multi).
 - **Enabled When**: At least 1 item is selected.
-- **Behavior**:
-  - Re-extracts evidence and re-runs AI/local analysis for all selected items using the currently active profile (`preserveManualDestination: true`).
-  - **Preserves**: Any manual destination selection (`IsManualDestinationSelection`), `Keep in Place` state, accepted proposed new folder flags, and any non-empty `PlannedFileName` (when filename suggestions are enabled by the profile).
-  - **Refreshes**: Understanding summary, available evidence summary, destination candidate rankings/reasons, and filename candidate suggestions.
-
-#### Reprocess with Profile ▶ *(Submenu)*
-- **Dynamic Label**: `Reprocess with Profile` (single) or `Reprocess <count> Selected with Profile` (multi).
-- **Enabled When**: At least 1 item is selected.
-- **Submenu Contents**: Lists every saved profile in the database.
-  - The currently active profile is labeled `<Profile Name> (Active)`.
-  - Each profile's tooltip shows its configured `AI Provider / Model`.
-- **Behavior**: Updates each selected item's `ProfileId` to the chosen profile and re-analyzes it with `preserveManualDestination: true` (same preservation rules as **Reprocess (Active Profile)**).
-
-#### Reset Decisions & Reprocess
-- **Dynamic Label**: `Reset Decisions & Reprocess` (single) or `Reset Decisions & Reprocess (<count>)` (multi).
-- **Enabled When**: At least 1 item is selected.
-- **Behavior**:
-  - Re-runs analysis using the currently active profile with `preserveManualDestination: false`.
-  - **Clears** manual destination selections, `Keep in Place`, and proposed-new-folder selection/acceptance flags, and replaces `PlannedFileName` with the top fresh filename suggestion (or `OriginalFileName` if none / disabled).
-  - Useful when you want a completely fresh automated recommendation after changing profile rules or prompts.
+- **Submenu Contents**:
+  1. **Active Profile (*Name*)** *(bold)*
+     - Re-extracts evidence and re-runs AI/local analysis for all selected items using the currently active profile (`preserveManualDestination: true`).
+     - **Preserves**: Any manual destination selection (`IsManualDestinationSelection`), `Keep in Place` state, accepted proposed new folder flags, and any non-empty `PlannedFileName` (when filename suggestions are enabled by the profile).
+     - **Refreshes**: Understanding summary, available evidence summary, destination candidate rankings/reasons, and filename candidate suggestions.
+  2. **Reset Decisions & Reprocess** *(or `Reset Decisions & Reprocess (<count>)`)*
+     - Re-runs analysis using the currently active profile with `preserveManualDestination: false`.
+     - **Clears** manual destination selections, `Keep in Place`, and proposed-new-folder selection/acceptance flags, and replaces `PlannedFileName` with the top fresh filename suggestion (or `OriginalFileName` if none / disabled).
+  3. **Other Saved Profiles** *(below a separator when additional profiles exist)*
+     - Lists every other saved profile in the database (tooltip shows `AI Provider / Model`).
+     - Updates each selected item's `ProfileId` to the chosen profile and re-analyzes it with `preserveManualDestination: true`.
 
 ---
 
-### 5. File, Explorer & Clipboard Utilities
+### 4. File, Explorer & Clipboard Utilities
 
 #### Open File (O)
-- **Dynamic Label & Enabled State**:
-  - Single item selected: `Open File (O)` — enabled **only** if `File.Exists(item.CurrentFullPath)` is `true`.
-  - Multiple items selected: `Open File (single item only)` — **always disabled** to avoid accidentally launching many external apps at once.
+- **Dynamic Visibility & Enabled State**:
+  - Single item selected: visible as `Open File (O)` — enabled **only** if `File.Exists(item.CurrentFullPath)` is `true`.
+  - Multiple items selected (or none): **collapsed (hidden)** to avoid accidentally launching many external apps at once.
 - **Behavior**: Launches the file using its Windows default associated application (`UseShellExecute = true`).
 
 #### Reveal in Explorer (E) / Reveal Folder(s) in Explorer
@@ -238,11 +209,10 @@ The sections below follow the exact top-to-bottom order and visual separator gro
     - Opens each distinct existing current folder in Explorer. If more than **3** separate Explorer windows would be opened, a confirmation prompt asks before proceeding.
 
 #### Open Planned Destination Folder(s)
+- **Dynamic Visibility**: **Collapsed (hidden)** when none of the selected items have a planned destination folder (or `CurrentFolderPath` when `Keep in Place` is active) that already exists on disk (e.g., proposed new folders not yet created).
 - **Dynamic Label**:
-  - 0 or 1 distinct existing planned destination folders: `Open Planned Destination Folder`
+  - 1 distinct existing planned destination folder: `Open Planned Destination Folder`
   - Multiple distinct existing planned destination folders: `Open Planned Destination Folders (<uniqueCount>)`
-- **Enabled When**: At least one selected item has a planned destination folder (or `CurrentFolderPath` when `Keep in Place` is active) that **already exists on disk**.
-  - Disabled if no destination is assigned yet or if the planned destination is a proposed/custom new folder that has not been created on disk yet.
 - **Behavior**: Opens each distinct existing planned destination folder in File Explorer (prompts for confirmation if more than **3** windows would open).
 
 #### Copy File Path(s)
@@ -252,7 +222,9 @@ The sections below follow the exact top-to-bottom order and visual separator gro
 
 ---
 
-### 6. Selection Helpers (`Select ▶` Submenu)
+### 5. Selection & Queue Management
+
+#### Select ▶ *(Submenu)*
 
 All helpers in the **Select** submenu operate exclusively on the **currently visible** rows in the Queue grid (respecting any active search query or status filter). Each item displays its live match count `(N)` and is disabled when the count is `0`.
 
@@ -265,10 +237,6 @@ All helpers in the **Select** submenu operate exclusively on the **currently vis
 | **All Errors (*N*)** | Selects visible items with `Status == Error`. |
 | **Same Current Folder (*N*)** | Selects all visible items in the same normalized `CurrentFolderPath` (case-insensitive) as the primary selected row. Tooltip shows the matched folder path. |
 | **Same Planned Destination (*N*)** | Selects all visible items sharing the same effective planned destination folder (using `CurrentFolderPath` for `Keep in Place` items) as the primary selected row. Disabled if the primary item has no planned destination. Tooltip shows the matched destination path. |
-
----
-
-### 7. Queue Management
 
 #### Remove from Queue (Del)
 - **Dynamic Label**: `Remove from Queue (Del)` (single) or `Remove <count> Selected from Queue (Del)` (multi).
@@ -287,15 +255,15 @@ All helpers in the **Select** submenu operate exclusively on the **currently vis
 | Menu Item | Why It May Be Disabled or Hidden |
 | :--- | :--- |
 | **File This Item / File Selected** *(disabled)* | Selected item(s) are `Deferred`, `Needs Decision`, `Error`, `Analyzing`, or have an unaccepted proposed new folder. |
-| **Accept Top Suggested Destination** *(disabled)* | Selected item(s) are already `Ready`, `Deferred`, `Analyzing`, `Filed`, or have no ranked destination candidates. |
-| **Accept Proposed New Folder(s)** *(hidden)* | None of the selected items have a pending (unaccepted) proposed new folder. |
+| **Accept Top Suggested Destination** *(hidden)* | Selected item(s) are already `Ready`, `Deferred`, `Analyzing`, `Filed`, or have no ranked destination candidates. |
+| **Accept Proposed New Folder(s)** *(hidden)* | None of the selected items have a pending (unaccepted) proposed new folder, **or** the action would produce the exact same update as **Accept Top Suggested Destination**. |
 | **Consolidate Proposed Folders** *(hidden)* | Fewer than 2 eligible proposed-folder items share a `RootPath` in the current selection (or root folder). |
-| **Use Top Suggested Filename** *(disabled)* | Selected item(s) have no filename candidates (e.g., filename suggestions disabled in profile or analysis failed). |
+| **Filename ▶ Use Top Suggested Filename** *(disabled)* | Selected item(s) have no filename candidates or already use the top suggested filename. |
 | **Defer** *(hidden)* | All selected items are already `Deferred` (or are `Analyzing` / `Filed`). |
 | **Undefer** *(hidden)* | None of the selected items are `Deferred`. |
-| **Open File (O)** *(disabled)* | Either multiple items are selected (`single item only`), or the source file no longer exists on disk at `CurrentFullPath`. |
+| **Open File (O)** *(hidden or disabled)* | Hidden on multi-select; disabled on single-select if the source file no longer exists on disk at `CurrentFullPath`. |
 | **Reveal in Explorer (E)** *(disabled)* | Neither the file nor its current parent folder exists on disk. |
-| **Open Planned Destination Folder** *(disabled)* | No destination is planned yet, or the planned destination folder does not exist on disk yet (e.g., a proposed new folder awaiting filing). |
+| **Open Planned Destination Folder** *(hidden)* | No destination is planned yet, or the planned destination folder does not exist on disk yet (e.g., a proposed new folder awaiting filing). |
 | **Select ▶ Same Planned Destination** *(disabled)* | The primary selected row has no planned destination folder yet. |
 
 ---

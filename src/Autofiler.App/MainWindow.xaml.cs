@@ -786,13 +786,15 @@ public partial class MainWindow : Window
             ? "Accept Top Suggested Destination"
             : $"Accept Top Suggested Destination ({acceptTopCount})";
         QueueCtxAcceptTopDest.IsEnabled = acceptTopCount > 0;
+        QueueCtxAcceptTopDest.Visibility = acceptTopCount > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         int proposedCount = selectedItems.Count(QueueOrchestrator.HasPendingProposedNewFolder);
+        bool showProposedNew = QueueOrchestrator.ShouldShowAcceptProposedNewFolders(selectedItems);
         QueueCtxAcceptProposedNew.Header = proposedCount == 1
             ? "Accept Proposed New Folder"
             : $"Accept Proposed New Folders ({proposedCount})";
-        QueueCtxAcceptProposedNew.IsEnabled = proposedCount > 0;
-        QueueCtxAcceptProposedNew.Visibility = proposedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        QueueCtxAcceptProposedNew.IsEnabled = showProposedNew;
+        QueueCtxAcceptProposedNew.Visibility = showProposedNew ? Visibility.Visible : Visibility.Collapsed;
 
         var allQueueItems = _orchestrator.GetQueueItems();
         var selectedIdSet = selected.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
@@ -818,24 +820,23 @@ public partial class MainWindow : Window
             QueueCtxConsolidateProposed.IsEnabled = false;
         }
 
-        // 2. Destination Assignment Submenu (Browse, Enter New Path, Common Suggested Folders)
+        // 2. Destination & Filename Submenus
         QueueCtxSetDestinationMenu.Header = count <= 1
             ? "Set Destination"
             : $"Set Destination ({count} Selected)";
         QueueCtxSetDestinationMenu.IsEnabled = count > 0;
         PopulateSetDestinationSubmenu(selected);
 
-        QueueCtxKeepInPlace.Header = count <= 1
-            ? "Keep in Place"
-            : $"Keep {count} Selected in Place";
-        QueueCtxKeepInPlace.IsEnabled = count > 0;
+        QueueCtxFilenameMenu.Header = count <= 1
+            ? "Filename"
+            : $"Filename ({count} Selected)";
+        QueueCtxFilenameMenu.IsEnabled = count > 0;
 
-        // 3. Filename Actions
-        int withFilenameSuggestions = selectedItems.Count(i => i.FilenameCandidates.Count > 0);
+        int applicableTopFilenames = selectedItems.Count(QueueOrchestrator.CanApplyTopSuggestedFilename);
         QueueCtxUseTopFilename.Header = count <= 1
             ? "Use Top Suggested Filename"
-            : $"Use Top Suggested Filenames ({withFilenameSuggestions})";
-        QueueCtxUseTopFilename.IsEnabled = withFilenameSuggestions > 0;
+            : $"Use Top Suggested Filenames ({applicableTopFilenames})";
+        QueueCtxUseTopFilename.IsEnabled = applicableTopFilenames > 0;
 
         QueueCtxKeepOriginalFilename.Header = count <= 1
             ? "Keep Original Filename"
@@ -847,7 +848,7 @@ public partial class MainWindow : Window
             : $"Batch Rename {count} Selected...";
         QueueCtxBatchRename.IsEnabled = count > 0;
 
-        // 4. Status & Reprocessing
+        // 3. Status & Reprocessing
         int deferrable = selectedItems.Count(i =>
             !i.IsDeferred && i.Status is not (QueueItemStatus.Analyzing or QueueItemStatus.Filed));
         int undeferrable = selectedItems.Count(i =>
@@ -862,26 +863,16 @@ public partial class MainWindow : Window
         QueueCtxUndeferSelected.IsEnabled = undeferrable > 0;
 
         var activeProfile = _orchestrator.GetActiveProfile();
-        QueueCtxReprocessActive.Header = count <= 1
-            ? "Reprocess (Active Profile)"
-            : $"Reprocess {count} Selected (Active Profile)";
-        QueueCtxReprocessActive.ToolTip = $"Re-analyze using \"{activeProfile.Name}\" while preserving manual destination selections";
-        QueueCtxReprocessActive.IsEnabled = count > 0;
+        QueueCtxReprocessMenu.Header = count <= 1
+            ? "Reprocess"
+            : $"Reprocess ({count} Selected)";
+        QueueCtxReprocessMenu.IsEnabled = count > 0;
+        PopulateReprocessSubmenu(activeProfile, count);
 
-        QueueCtxReprocessWithProfileMenu.Header = count <= 1
-            ? "Reprocess with Profile"
-            : $"Reprocess {count} Selected with Profile";
-        QueueCtxReprocessWithProfileMenu.IsEnabled = count > 0;
-        PopulateReprocessProfileSubmenu(activeProfile);
-
-        QueueCtxResetAndReprocess.Header = count <= 1
-            ? "Reset Decisions & Reprocess"
-            : $"Reset Decisions & Reprocess ({count})";
-        QueueCtxResetAndReprocess.IsEnabled = count > 0;
-
-        // 5. File / Explorer / Clipboard Utilities
+        // 4. File / Explorer / Clipboard Utilities
         if (count == 1)
         {
+            QueueCtxOpenFile.Visibility = Visibility.Visible;
             QueueCtxOpenFile.Header = "Open File (O)";
             QueueCtxOpenFile.IsEnabled = File.Exists(selectedItems[0].CurrentFullPath);
 
@@ -891,7 +882,7 @@ public partial class MainWindow : Window
         }
         else if (count > 1)
         {
-            QueueCtxOpenFile.Header = "Open File (single item only)";
+            QueueCtxOpenFile.Visibility = Visibility.Collapsed;
             QueueCtxOpenFile.IsEnabled = false;
 
             var uniqueCurrentFolders = GetDistinctExistingCurrentFolders(selectedItems);
@@ -902,13 +893,14 @@ public partial class MainWindow : Window
         }
         else
         {
-            QueueCtxOpenFile.Header = "Open File (O)";
+            QueueCtxOpenFile.Visibility = Visibility.Collapsed;
             QueueCtxOpenFile.IsEnabled = false;
             QueueCtxRevealInExplorer.Header = "Reveal in Explorer (E)";
             QueueCtxRevealInExplorer.IsEnabled = false;
         }
 
         var existingPlannedFolders = GetDistinctExistingPlannedDestinations(selectedItems);
+        QueueCtxOpenPlannedDest.Visibility = existingPlannedFolders.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         QueueCtxOpenPlannedDest.Header = existingPlannedFolders.Count <= 1
             ? "Open Planned Destination Folder"
             : $"Open Planned Destination Folders ({existingPlannedFolders.Count})";
@@ -917,10 +909,9 @@ public partial class MainWindow : Window
         QueueCtxCopyPaths.Header = count <= 1 ? "Copy File Path" : $"Copy {count} File Paths";
         QueueCtxCopyPaths.IsEnabled = count > 0;
 
-        // 6. Selection Helpers Submenu
+        // 5. Selection & Remove
         PopulateQueueSelectSubmenu(allVisible, selected);
 
-        // 7. Remove
         QueueCtxRemove.Header = count <= 1
             ? "Remove from Queue (Del)"
             : $"Remove {count} Selected from Queue (Del)";
@@ -944,6 +935,14 @@ public partial class MainWindow : Window
         var enterPathItem = new MenuItem { Header = "Enter New Path..." };
         enterPathItem.Click += BulkEnterNewPathBtn_Click;
         QueueCtxSetDestinationMenu.Items.Add(enterPathItem);
+
+        var keepInPlaceItem = new MenuItem
+        {
+            Header = selected.Count <= 1 ? "Keep in Place" : $"Keep {selected.Count} Selected in Place",
+            IsEnabled = selected.Count > 0
+        };
+        keepInPlaceItem.Click += BulkKeepInPlaceBtn_Click;
+        QueueCtxSetDestinationMenu.Items.Add(keepInPlaceItem);
 
         if (selected.Count == 0)
             return;
@@ -985,24 +984,48 @@ public partial class MainWindow : Window
         }
     }
 
-    private void PopulateReprocessProfileSubmenu(FilingProfile activeProfile)
+    private void PopulateReprocessSubmenu(FilingProfile activeProfile, int selectedCount)
     {
-        QueueCtxReprocessWithProfileMenu.Items.Clear();
-        var profiles = _orchestrator.Database.GetProfiles();
+        QueueCtxReprocessMenu.Items.Clear();
 
-        foreach (var profile in profiles)
+        var activeItem = new MenuItem
         {
-            bool isActive = string.Equals(profile.Id, activeProfile.Id, StringComparison.Ordinal);
-            var label = isActive ? $"{profile.Name} (Active)" : profile.Name;
-            var profileItem = new MenuItem
+            Header = EscapeMenuHeader($"Active Profile ({activeProfile.Name})"),
+            FontWeight = FontWeights.SemiBold,
+            ToolTip = $"Re-analyze using \"{activeProfile.Name}\" ({activeProfile.AiProvider} / {activeProfile.AiModel}) while preserving manual destination selections"
+        };
+        activeItem.Click += ReprocessQueueBtn_Click;
+        QueueCtxReprocessMenu.Items.Add(activeItem);
+
+        var resetItem = new MenuItem
+        {
+            Header = selectedCount <= 1
+                ? "Reset Decisions & Reprocess"
+                : $"Reset Decisions & Reprocess ({selectedCount})",
+            ToolTip = $"Clear manual destination and filename selections and re-analyze using \"{activeProfile.Name}\""
+        };
+        resetItem.Click += QueueCtxResetAndReprocess_Click;
+        QueueCtxReprocessMenu.Items.Add(resetItem);
+
+        var otherProfiles = _orchestrator.Database.GetProfiles()
+            .Where(p => !string.Equals(p.Id, activeProfile.Id, StringComparison.Ordinal))
+            .ToList();
+
+        if (otherProfiles.Count > 0)
+        {
+            QueueCtxReprocessMenu.Items.Add(new Separator());
+            foreach (var profile in otherProfiles)
             {
-                Header = EscapeMenuHeader(label),
-                ToolTip = $"Reprocess selected items with {profile.Name} ({profile.AiProvider} / {profile.AiModel})"
-            };
-            var capturedProfile = profile;
-            profileItem.Click += async (_, _) =>
-                await ReprocessSelectedWithProfileAsync(capturedProfile, preserveManualDestination: true);
-            QueueCtxReprocessWithProfileMenu.Items.Add(profileItem);
+                var profileItem = new MenuItem
+                {
+                    Header = EscapeMenuHeader(profile.Name),
+                    ToolTip = $"Reprocess selected items with {profile.Name} ({profile.AiProvider} / {profile.AiModel})"
+                };
+                var capturedProfile = profile;
+                profileItem.Click += async (_, _) =>
+                    await ReprocessSelectedWithProfileAsync(capturedProfile, preserveManualDestination: true);
+                QueueCtxReprocessMenu.Items.Add(profileItem);
+            }
         }
     }
 
@@ -3070,6 +3093,13 @@ public partial class MainWindow : Window
         ShowTrayNotificationsCheck.IsChecked = settings.ShowTrayNotifications;
         ShowAutoFileNotificationsCheck.IsChecked = settings.ShowAutoFileNotifications;
 
+        int displayCap = settings.MaxCandidateFoldersForAi > 0
+            ? Math.Clamp(settings.MaxCandidateFoldersForAi, AppSettings.MinCandidateFoldersForAi, AppSettings.MaxAllowedCandidateFoldersForAi)
+            : AppSettings.DefaultMaxCandidateFoldersForAi;
+        MaxCandidateFoldersBox.Text = displayCap.ToString();
+        UnlimitedCandidateFoldersCheck.IsChecked = settings.UnlimitedCandidateFoldersForAi;
+        UpdateMaxCandidateFoldersControlsState(settings.UnlimitedCandidateFoldersForAi);
+
         SetKeyStatusLabel(OpenAiKeyStatus, AiProviderType.OpenAI);
         SetKeyStatusLabel(GoogleKeyStatus, AiProviderType.Google);
         SetKeyStatusLabel(AnthropicKeyStatus, AiProviderType.Anthropic);
@@ -3136,6 +3166,62 @@ public partial class MainWindow : Window
             _ = LoadModelsForProviderAsync(provider, forceRefresh: true, reportToStatusBar: false);
         }
         SetStatus($"Cleared API key for {provider}.");
+    }
+
+    private void UpdateMaxCandidateFoldersControlsState(bool unlimited)
+    {
+        MaxCandidateFoldersBox.IsEnabled = !unlimited;
+        SaveMaxCandidateFoldersBtn.IsEnabled = !unlimited;
+        MaxCandidateFoldersHintText.Text = unlimited
+            ? "Sending all discovered subfolders to AI"
+            : $"Range: {AppSettings.MinCandidateFoldersForAi}–{AppSettings.MaxAllowedCandidateFoldersForAi} (default {AppSettings.DefaultMaxCandidateFoldersForAi})";
+    }
+
+    private void MaxCandidateFoldersBox_KeyDown(object sender, WpfKeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            SaveMaxCandidateFoldersBtn_Click(sender, new RoutedEventArgs());
+            e.Handled = true;
+        }
+    }
+
+    private void SaveMaxCandidateFoldersBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(MaxCandidateFoldersBox.Text.Trim(), out int parsed) ||
+            parsed < AppSettings.MinCandidateFoldersForAi ||
+            parsed > AppSettings.MaxAllowedCandidateFoldersForAi)
+        {
+            System.Windows.MessageBox.Show(
+                this,
+                $"Enter a whole number between {AppSettings.MinCandidateFoldersForAi} and {AppSettings.MaxAllowedCandidateFoldersForAi}, or check \"Send all discovered subfolders\".",
+                "Invalid Folder Limit",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            MaxCandidateFoldersBox.Focus();
+            return;
+        }
+
+        var settings = _orchestrator.Database.GetSettings();
+        settings.MaxCandidateFoldersForAi = parsed;
+        settings.UnlimitedCandidateFoldersForAi = false;
+        _orchestrator.Database.SaveSettings(settings);
+        MaxCandidateFoldersBox.Text = parsed.ToString();
+        UpdateMaxCandidateFoldersControlsState(false);
+        SetStatus($"Saved AI destination folder limit: up to {parsed} discovered subfolders.");
+    }
+
+    private void UnlimitedCandidateFoldersCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressEvents) return;
+        bool unlimited = UnlimitedCandidateFoldersCheck.IsChecked == true;
+        var settings = _orchestrator.Database.GetSettings();
+        settings.UnlimitedCandidateFoldersForAi = unlimited;
+        _orchestrator.Database.SaveSettings(settings);
+        UpdateMaxCandidateFoldersControlsState(unlimited);
+        SetStatus(unlimited
+            ? "AI destination context set to send all discovered subfolders (no limit)."
+            : $"AI destination folder limit restored to {settings.GetEffectiveMaxCandidateFoldersForAi()} discovered subfolders.");
     }
 
     private void RegisterExplorerBtn_Click(object sender, RoutedEventArgs e)

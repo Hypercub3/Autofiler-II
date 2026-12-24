@@ -20,7 +20,7 @@ On first launch, Autofiler II seeds two profiles in `%LocalAppData%\AutofilerII\
 - **Active Profile**: Marked `(Active)` in **Saved Profiles** and displayed in the window header bar. Used by default for **Open Folder...**, **Drag-and-Drop**, **File Explorer (`Organize with Autofiler II`)** (unless the file lives inside a monitored folder), and **Reprocess Selected**.
 - **Per-Monitored-Folder Profile**: Each monitored folder stores its own `ProfileId`, allowing different folders (e.g., `Downloads` vs `Work Inbox` vs `Media Drop`) to run different file filters, AI models, and prompts simultaneously.
 - **One-Time Session Overrides**: When opening **Open Folder...**, changing file types or checkboxes clones the selected profile in memory for that scan session without altering the saved profile.
-- **On-Demand Reprocessing**: In the Filing Queue context menu, **Reprocess with Profile ▶** lets you re-evaluate selected rows against any saved profile on the fly.
+- **On-Demand Reprocessing**: In the Filing Queue context menu, **Reprocess ▶** lets you re-evaluate selected rows against the active profile or any other saved profile on the fly.
 
 ---
 

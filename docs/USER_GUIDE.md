@@ -237,6 +237,9 @@ Profiles bundle file eligibility filters, exclusions, evidence switches, AI mode
 - Configure per-provider API keys for **OpenAI**, **Google**, **Anthropic**, and **OpenRouter**.
 - Keys are encrypted via Windows DPAPI (`CurrentUser`), never written in plaintext, and can be cleared individually with **Clear**.
 
+### AI Destination Context
+- Configure **Max discovered folders sent to AI** (`MaxCandidateFoldersForAi`, default `80`, range `10–5000`) or enable **Send all discovered subfolders (no limit)** (`UnlimitedCandidateFoldersForAi`) to control how many existing destination folders are included during per-file ranking and cohort folder consolidation (useful for large libraries with hundreds of subfolders).
+
 ### Windows File Explorer Integration
 - **Register Explorer Command**: Creates `HKCU\Software\Classes\*\shell\AutofilerII` (`Organize with Autofiler II`) with the Autofiler II icon and `MultiSelectModel = Player` so right-clicking multiple files in Explorer sends them as a single batch to Autofiler II.
 - **Unregister**: Cleanly removes the registry key tree.

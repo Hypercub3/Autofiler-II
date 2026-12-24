@@ -1968,6 +1968,162 @@ public sealed class CoreEdgeCaseTests : IDisposable
         Assert.NotEqual(dotnet1.PlannedDestinationFolder, apiary1.PlannedDestinationFolder);
     }
 
+    [Fact]
+    public async Task AppSettings_MaxCandidateFoldersForAi_ControlsPerFileAndCohortFolderContext()
+    {
+        var dbPath = Path.Combine(_tempRoot, "ai_folder_cap.db");
+        using var db = new AutofilerDatabase(dbPath);
+        var aiClient = new CohortAwareMockAiClient();
+        using var orch = new QueueOrchestrator(db, aiClient);
+        orch.Credentials.SetApiKey(AiProviderType.OpenAI, "sk-test-folder-cap");
+
+        var root = Directory.CreateDirectory(Path.Combine(_tempRoot, "LargeMathLibrary")).FullName;
+        for (int i = 1; i <= 120; i++)
+            Directory.CreateDirectory(Path.Combine(root, $"Topic_{i:D3}"));
+
+        var f1 = Path.Combine(root, "book_a.txt");
+        var f2 = Path.Combine(root, "book_b.txt");
+        File.WriteAllText(f1, "Category theory monograph");
+        File.WriteAllText(f2, "Homotopy type theory notes");
+
+        aiClient.PerFileResponses["book_a.txt"] = new AiAnalysisResponse
+        {
+            Understanding = "Category theory",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Category Theory", Score = 0.85, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.PerFileResponses["book_b.txt"] = new AiAnalysisResponse
+        {
+            Understanding = "Homotopy type theory",
+            Destinations = new List<AiDestinationResult>
+            {
+                new() { RelativePath = "Type Theory", Score = 0.85, IsProposedNewFolder = true }
+            }
+        };
+        aiClient.ConsolidateHandler = (items, _, _) => new AiCohortConsolidationResponse
+        {
+            CohortFolders = new List<AiCohortFolderDefinition>
+            {
+                new() { RelativePath = "Foundations", Purpose = "Category and type theory" }
+            },
+            Assignments = items.Select(i => new AiCohortItemAssignment
+            {
+                FileIndex = i.FileIndex,
+                FileName = i.OriginalFileName,
+                Destinations = new List<AiDestinationResult>
+                {
+                    new() { RelativePath = "Foundations", Score = 0.88, IsProposedNewFolder = true }
+                }
+            }).ToList()
+        };
+
+        // 1. Default setting (80)
+        await orch.QueueExplicitFilesAsync(new[] { f1, f2 });
+        Assert.Equal(80, aiClient.LastAnalyzeFolderCount);
+        Assert.Equal(80, aiClient.LastConsolidateFolderCount);
+
+        // 2. Custom numeric limit (105)
+        var settings = db.GetSettings();
+        settings.MaxCandidateFoldersForAi = 105;
+        settings.UnlimitedCandidateFoldersForAi = false;
+        db.SaveSettings(settings);
+
+        orch.ClearQueue();
+        await orch.QueueExplicitFilesAsync(new[] { f1, f2 });
+        Assert.Equal(105, aiClient.LastAnalyzeFolderCount);
+        Assert.Equal(105, aiClient.LastConsolidateFolderCount);
+
+        // 3. Unlimited (all 120 discovered subfolders)
+        settings.UnlimitedCandidateFoldersForAi = true;
+        db.SaveSettings(settings);
+
+        orch.ClearQueue();
+        await orch.QueueExplicitFilesAsync(new[] { f1, f2 });
+        Assert.Equal(120, aiClient.LastAnalyzeFolderCount);
+        Assert.Equal(120, aiClient.LastConsolidateFolderCount);
+    }
+
+    [Fact]
+    public void ContextMenuHelpers_HideRedundantProposedAction_And_CheckTopFilenameChange()
+    {
+        var root = Path.Combine(_tempRoot, "CtxMenuHelpers");
+        var webBrowsers = Path.Combine(root, "Web Browsers");
+        var existingInvoices = Path.Combine(root, "Invoices");
+        var proposedTaxes = Path.Combine(root, "Taxes");
+
+        // Single item where #1 candidate is already the pending proposed new folder -> redundant with Accept Top
+        var proposedTopItem = new QueueItem
+        {
+            Id = "item-proposed-top",
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "firefox_clip.mp4"),
+            OriginalFileName = "firefox_clip.mp4",
+            PlannedFileName = "Firefox Screen Recording.mp4",
+            PlannedDestinationFolder = webBrowsers,
+            IsProposedNewFolderSelected = true,
+            IsProposedNewFolderAccepted = false,
+            Status = QueueItemStatus.NeedsDecision,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = webBrowsers, RelativePath = "Web Browsers", Score = 0.95, IsProposedNewFolder = true }
+            },
+            FilenameCandidates = new List<FilenameCandidate>
+            {
+                new() { SuggestedName = "Firefox Screen Recording.mp4", Score = 0.92 }
+            }
+        };
+
+        Assert.False(QueueOrchestrator.ShouldShowAcceptProposedNewFolders(new[] { proposedTopItem }));
+        Assert.False(QueueOrchestrator.CanApplyTopSuggestedFilename(proposedTopItem));
+
+        // Changing PlannedFileName back to original makes top suggested filename actionable again
+        proposedTopItem.PlannedFileName = proposedTopItem.OriginalFileName;
+        Assert.True(QueueOrchestrator.CanApplyTopSuggestedFilename(proposedTopItem));
+
+        // Single item where #1 is an existing folder and #2 is a proposed new folder -> distinct, so show both
+        var existingTopProposedSecond = new QueueItem
+        {
+            Id = "item-existing-top",
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "receipt.pdf"),
+            OriginalFileName = "receipt.pdf",
+            PlannedFileName = "receipt.pdf",
+            Status = QueueItemStatus.NeedsDecision,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = existingInvoices, RelativePath = "Invoices", Score = 0.62, IsProposedNewFolder = false },
+                new() { FolderPath = proposedTaxes, RelativePath = "Taxes", Score = 0.58, IsProposedNewFolder = true }
+            }
+        };
+
+        Assert.True(QueueOrchestrator.ShouldShowAcceptProposedNewFolders(new[] { existingTopProposedSecond }));
+
+        // Multi-select mixing proposedTopItem + existing-only NeedsDecision item -> Accept Top acts on 2, Accept Proposed acts on 1
+        var existingOnlyUncertain = new QueueItem
+        {
+            Id = "item-existing-only",
+            RootPath = root,
+            CurrentFolderPath = root,
+            CurrentFullPath = Path.Combine(root, "bill.pdf"),
+            OriginalFileName = "bill.pdf",
+            PlannedFileName = "bill.pdf",
+            Status = QueueItemStatus.NeedsDecision,
+            DestinationCandidates = new List<DestinationCandidate>
+            {
+                new() { FolderPath = existingInvoices, RelativePath = "Invoices", Score = 0.60, IsProposedNewFolder = false }
+            }
+        };
+
+        Assert.True(QueueOrchestrator.ShouldShowAcceptProposedNewFolders(new[] { proposedTopItem, existingOnlyUncertain }));
+
+        // Item with no filename candidates -> cannot apply top suggested filename
+        Assert.False(QueueOrchestrator.CanApplyTopSuggestedFilename(existingOnlyUncertain));
+    }
+
     private sealed class CohortAwareMockAiClient : IAiProviderClient
     {
         public Dictionary<string, AiAnalysisResponse> PerFileResponses { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -1975,6 +2131,8 @@ public sealed class CoreEdgeCaseTests : IDisposable
         public Func<List<CohortConsolidationItem>, List<PendingProposedFolderSnapshot>, bool, AiCohortConsolidationResponse?>? ConsolidateHandler { get; set; }
         public int ConsolidateCallCount { get; private set; }
         public int LastConsolidatedItemCount { get; private set; }
+        public int LastAnalyzeFolderCount { get; private set; }
+        public int LastConsolidateFolderCount { get; private set; }
 
         public Task<AiAnalysisResponse> AnalyzeAsync(
             AiProviderType provider,
@@ -1998,6 +2156,7 @@ public sealed class CoreEdgeCaseTests : IDisposable
             BatchAnalysisContext? batchContext,
             CancellationToken ct = default)
         {
+            LastAnalyzeFolderCount = candidateFolders.Count;
             lock (CapturedBatchContexts)
             {
                 CapturedBatchContexts[evidence.FileName] = batchContext;
@@ -2026,6 +2185,7 @@ public sealed class CoreEdgeCaseTests : IDisposable
 
             ConsolidateCallCount++;
             LastConsolidatedItemCount = items.Count;
+            LastConsolidateFolderCount = existingFolders.Count;
             return Task.FromResult(ConsolidateHandler(items, anchoredNewFolders, aggressiveManualMerge));
         }
 
